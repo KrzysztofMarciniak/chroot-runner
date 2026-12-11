@@ -1,0 +1,14 @@
+CHROOT_BASE=arch
+NETWORK=yes
+X11=yes
+SHARE=read+write
+MEMLIMIT=2gb
+PIDLIMIT=1024
+
+first_time() {
+    install_packages signal-desktop ttf-dejavu noto-fonts-emoji
+}
+
+running() {
+    guest /usr/bin/signal-desktop --no-sandbox
+}
