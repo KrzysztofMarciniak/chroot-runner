@@ -1,6 +1,6 @@
 #include "daemon.h"
 
-#define NLINES 11
+#define NLINES 13
 
 static void chomp(char *s)
 {
@@ -130,7 +130,8 @@ int cfg_load(struct cfg *c)
              " echo \"$SHAREDIR_GUEST\"; echo \"${MEMLIMIT:-512mb}\";"
              " echo \"${PIDLIMIT:-512}\"; echo \"${CPULIMIT:-0}\";"
              " echo \"${SECCOMP:-yes}\"; echo \"${CHROOT_BASE:-arch}\";"
-             " echo \"$CHROOT_LOCAL\"", config);
+             " echo \"$CHROOT_LOCAL\"; echo \"${FIFO:-no}\";"
+             " echo \"${X11_SIZE:-1280x800}\"", config);
 
     FILE *fp = popen(cmd, "r");
     if (!fp) die("popen");
@@ -141,8 +142,23 @@ int cfg_load(struct cfg *c)
     pclose(fp);
 
     c->net = !strcmp(v[0], "yes");
-    c->x11 = !strcmp(v[1], "yes");
+    if (!strcmp(v[1], "yes")) c->x11 = X11_YES;
+    else if (!strcmp(v[1], "isolated")) c->x11 = X11_ISOLATED;
+    else if (strcmp(v[1], "no") && v[1][0]) {
+        fprintf(stderr, "daemon: X11 must be yes, isolated or no\n");
+        return 1;
+    }
+
+    unsigned xw, xh;
+    char junk;
+    if (sscanf(v[12], "%ux%u%c", &xw, &xh, &junk) != 2 ||
+        xw < 320 || xh < 240 || xw > 16384 || xh > 16384) {
+        fprintf(stderr, "daemon: bad X11_SIZE (use WIDTHxHEIGHT): %s\n", v[12]);
+        return 1;
+    }
+    snprintf(c->xsize, sizeof(c->xsize), "%ux%u", xw, xh);
     c->seccomp = strcmp(v[8], "no") != 0;
+    c->fifo = !strcmp(v[11], "yes");
 
     if (load_shares(c, v[2], v[3], v[4])) return 1;
 

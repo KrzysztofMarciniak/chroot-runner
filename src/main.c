@@ -6,9 +6,10 @@ static int usage(int err)
         "usage: daemon COMMAND [ARG]\n\n"
         "  list [bases|apps|chroots]  show bases, apps and chroots with locations\n"
         "  add FILE                   add FILE.daemon (app) or FILE.chroot_daemon (base)\n"
-        "  install APP                create the chroot and run first_time\n"
+        "  install APP                create the chroot and run first_run\n"
         "  run APP                    run the app\n"
         "  bin APP                    create the command " WRAPDIR "/APP\n"
+        "  send APP CMD...            run CMD in the app (needs FIFO=yes)\n"
         "  enter APP                  root shell in the chroot (mounted, with network)\n"
         "  share APP                  print the app's shared host dirs\n"
         "  remove APP                 delete the app's chroot and command\n"
@@ -34,6 +35,24 @@ int main(int argc, char **argv)
 
     if (!strcmp(argv[1], "list") && argc <= 3)
         return list_cmd(argc == 3 ? argv[2] : NULL);
+
+    if (argc >= 4 && !strcmp(argv[1], "send")) {
+        char cmd[4096] = "";
+        if (getuid() != 0) {
+            fprintf(stderr, "daemon: root privileges required\n");
+            return 1;
+        }
+        paths(argv[2]);
+        for (int i = 3; i < argc; i++) {
+            if (strlen(cmd) + strlen(argv[i]) + 2 >= sizeof(cmd)) {
+                fprintf(stderr, "daemon: command too long\n");
+                return 1;
+            }
+            if (i > 3) strcat(cmd, " ");
+            strcat(cmd, argv[i]);
+        }
+        return send_app(cmd);
+    }
 
     if (argc != 3) return usage(1);
 

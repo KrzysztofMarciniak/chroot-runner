@@ -1,10 +1,39 @@
-# Minimal: nothing is downloaded and there is no package manager.
-# Use it with your own rootfs (tarball or directory), either here:
-#   BASE_LOCAL=/path/to/rootfs.tar.zst
-# or per app in the app config:
-#   CHROOT_BASE=minimal
-#   CHROOT_LOCAL=/path/to/rootfs
-BASE_STRIP=0
+# Bare rootfs built by daemon itself: one static busybox, a few directories,
+# the users, and nothing else. No package manager, no libc, no compiler.
+# Apps add what they need in first_run (fetch_extract URL DIR [STRIP]).
+#
+# Own rootfs instead:  CHROOT_LOCAL=/path/to/rootfs(.tar.*)  in the app config.
+: "${BUSYBOX_URL:=https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox}"
+
+base_build() {
+    for d in usr/bin usr/lib usr/local/bin etc dev proc sys tmp run mnt opt \
+             var root home/app; do
+        mkdir -p "$ROOTFS/$d" || return 1
+    done
+    ln -sfn usr/bin "$ROOTFS/bin"
+    ln -sfn usr/lib "$ROOTFS/lib"
+    chmod 1777 "$ROOTFS/tmp"
+
+    bb=$(fetch "$BUSYBOX_URL") || return 1
+    cp "$bb" "$ROOTFS/usr/bin/busybox" || return 1
+    chmod 755 "$ROOTFS/usr/bin/busybox"
+    for a in $("$ROOTFS/usr/bin/busybox" --list); do
+        [ -e "$ROOTFS/usr/bin/$a" ] || ln -s busybox "$ROOTFS/usr/bin/$a"
+    done
+
+    echo 'root:x:0:0:root:/root:/bin/sh' > "$ROOTFS/etc/passwd"
+    echo 'root:x:0:' > "$ROOTFS/etc/group"
+    printf '127.0.0.1 localhost\n::1 localhost\n' > "$ROOTFS/etc/hosts"
+
+    # CA certificates from the host, so TLS clients (go, php) work
+    for ca in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+        if [ -f "$ca" ]; then
+            mkdir -p "$ROOTFS/etc/ssl/certs"
+            cp "$ca" "$ROOTFS/etc/ssl/certs/ca-certificates.crt"
+            break
+        fi
+    done
+}
 
 base_setup() {
     add_guest_user

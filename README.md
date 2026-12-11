@@ -32,9 +32,10 @@ allocation: everything is on the stack or in fixed buffers.
     daemon add FILE             copy FILE.daemon to /etc/daemon/apps/ or
                                 FILE.chroot_daemon to /etc/daemon/chrootbase/
     daemon install APP          create the rootfs from the app's base, run
-                                base_setup and first_time
+                                base_setup and first_run
     daemon run APP              run the app
     daemon bin APP              create the command /usr/local/bin/daemon/APP
+    daemon send APP CMD...      run CMD inside a running app (needs FIFO=yes)
     daemon enter APP            root shell in the chroot, mounted, with network
                                 (to inspect or fix an install)
     daemon share APP            print the host dirs of the app's share points
@@ -48,7 +49,8 @@ lifecycle is functions.
     CHROOT_BASE=arch     # arch (default) | gentoo | minimal | your own base
     CHROOT_LOCAL=/path   # use this tarball or directory instead of downloading
     NETWORK=yes          # yes | no (default no): no = loopback only
-    X11=no               # yes | no (default no)
+    X11=no               # no (default) | yes | isolated
+    X11_SIZE=1280x800    # window size of the isolated X server
     SHARE=read+write     # read | write | read+write | no (default no)
     SHAREDIR_HOST=/srv/daemon/a,/home/you/b     # optional, comma separated
     SHAREDIR_GUEST=/mnt/a,/mnt/b                # optional, comma separated
@@ -56,8 +58,9 @@ lifecycle is functions.
     PIDLIMIT=512         # default 512 processes; 0 = unlimited
     CPULIMIT=0           # cores, e.g. 1.5; 0 = unlimited (default)
     SECCOMP=yes          # yes (default) | no
+    FIFO=no              # yes: command fifo for "daemon send", see below
 
-    first_time() {       # once, at install (network always on, no limits)
+    first_run() {       # once, at install (network always on, no limits)
         install_packages firefox
     }
 
@@ -74,6 +77,11 @@ Helpers available in the config:
     install_packages PKG...   the base's package manager (pacman, emerge, ...)
     update_packages           update everything in the rootfs
     guest CMD...              run CMD as the unprivileged user `app`
+    guest_shell               a shell as `app` (with FIFO=yes it also runs
+                              commands sent with `daemon send`)
+    fetch URL                 download into /var/cache/daemon, prints the path
+    fetch_extract URL DIR [N] download and unpack into DIR of the rootfs,
+                              dropping N leading path parts
     $ROOTFS                   path of the app's rootfs on the host
 
 Package names belong to the base: `firefox` on Arch, `www-client/firefox-bin`
@@ -87,7 +95,8 @@ Bases live in `/etc/daemon/chrootbase/NAME.chroot_daemon` (sources in
 
     arch      Arch Linux bootstrap, pacman
     gentoo    latest Gentoo stage3 (openrc), emerge with binary packages
-    minimal   no download, no package manager: bring your own rootfs
+    minimal   bare: one static busybox, directories, users. No package
+              manager, no libc. Apps fetch their own tools (see apps/)
 
 Add your own with `daemon add mybase.chroot_daemon`. A base file is a shell
 script:
@@ -114,6 +123,36 @@ rootfs has no shadow tools.
 wins over the download. It works with every base, so a local Arch or Gentoo
 tarball is fine. Downloads are cached in `/var/cache/daemon`; delete the
 file there to fetch a newer one.
+
+## X11
+
+    X11=yes        the app uses your X display (socket + Xauthority)
+    X11=isolated   the app gets its own nested X server (Xephyr), shown as one
+                   window on your desktop
+
+With `isolated` the app cannot see your other windows, log your keystrokes or
+read your clipboard, and your display's socket is not in the chroot. It needs
+Xephyr on the host (`xorg-server-xephyr` on Arch, `xserver-xephyr` on Debian)
+and a running X session. Copy and paste between the app and your desktop does
+not work. Each run uses a fresh cookie; Xephyr's output goes to
+`/run/daemon/APP.xlog`.
+
+## Command fifo
+
+With `FIFO=yes` the app gets a fifo, `/run/cmd.fifo` inside and
+`/run/daemon/APP.fifo` on the host. `guest_shell` starts a background shell in
+the app that runs every line written to it, next to the normal interactive
+shell. Output appears in the terminal of `daemon run`.
+
+    daemon run minimal-c-compiler                   # terminal 1
+    daemon send minimal-c-compiler cc -o hello hello.c    # terminal 2
+    daemon send minimal-c-compiler ./hello
+    daemon send minimal-c-compiler exit             # ends the background shell
+
+`daemon send` fails with a message when the app is not running, or when
+nothing reads the fifo. The fifo is owned by uid 1000, so a host user with
+that uid can also write to it; the app itself can read it. The fifo is
+removed when the app exits.
 
 ## Share points
 
@@ -154,7 +193,7 @@ that has no network at all, so it cannot send the file anywhere.
 
     NETWORK=no
     SHARE=read+write
-    first_time() { install_packages ghostscript imagemagick; }
+    first_run() { install_packages ghostscript imagemagick; }
     running()    { guest /usr/bin/bash; }
 
 **Read-only viewer.** Open documents you do not trust without letting the
@@ -164,6 +203,11 @@ viewer change or delete them.
     X11=yes
     SHARE=read
     SHAREDIR_HOST=/home/you/inbox
+
+**A toolchain without a distro.** `minimal-go` is a rootfs of about 250 MB
+with Go and busybox and nothing else: no package manager, no libc, no
+network. Build in `/home/app/share`, copy the result out of
+`/srv/daemon/minimal-go`.
 
 **Your own rootfs.** Run a rootfs you built (debootstrap, buildroot, an
 exported container) without Arch or Gentoo.
@@ -196,11 +240,12 @@ Every run gets:
 - cgroup v2 limits: memory (default 512mb, no swap), processes, cpu
 - a minimal `/dev`, tmpfs `/tmp` and `/run`, read-only `/sys`
 - a real copy of the host `/etc/resolv.conf` when `NETWORK=yes`
-- the X11 socket and Xauthority only when `X11=yes`
+- the X11 socket and Xauthority only when `X11=yes`; with `X11=isolated` only
+  the socket of a private nested X server
 - only the share points from the host
 
 Not isolated: `X11=yes` lets the app see other X11 clients' windows and
-keystrokes. Installing (`first_time`, `base_setup`) runs as root without
+keystrokes (use `X11=isolated`). Installing (`first_run`, `base_setup`) runs as root without
 limits, so only install packages you trust. The kernel is shared, so kernel
 bugs apply. Not provided: GPU, audio, D-Bus.
 

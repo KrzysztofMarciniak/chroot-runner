@@ -1,8 +1,7 @@
 NETWORK=no
 X11=no
-CHROOT_BASE=gentoo
 
-first_time() {
+first_run() {
     install_packages busybox
 }
 

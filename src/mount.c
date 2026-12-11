@@ -90,6 +90,41 @@ static int gdev_node(const char *name, unsigned maj, unsigned min)
 }
 
 /* make sure the host dir exists; default dirs get their owner and mode */
+void xauth_path(char *out, size_t size)
+{
+    snprintf(out, size, "%s/%.255s.xauth", FIFODIR, appname);
+}
+
+void fifo_path(char *out, size_t size)
+{
+    snprintf(out, size, "%s/%.255s.fifo", FIFODIR, appname);
+}
+
+/* host fifo -> /run/cmd.fifo in the app; "daemon send" writes into it */
+static int mount_fifo(void)
+{
+    char host[PATH_MAX], target[PATH_MAX];
+
+    fifo_path(host, sizeof(host));
+    if (mkdir_p(FIFODIR)) { perror(FIFODIR); return 1; }
+    unlink(host);
+    if (mkfifo(host, 0600) || chown(host, GUEST_UID, GUEST_GID)) {
+        perror(host);
+        return 1;
+    }
+
+    guest_path(target, sizeof(target), "run/cmd.fifo");
+    int fd = open(target, O_CREAT | O_WRONLY, 0600);
+    if (fd < 0) return 1;
+    close(fd);
+    if (nmnts >= MAXMNT || mount(host, target, NULL, MS_BIND, NULL)) {
+        perror("daemon: bind fifo");
+        return 1;
+    }
+    strcpy(mnts[nmnts++], target);
+    return 0;
+}
+
 int share_prepare(const struct share *s)
 {
     struct stat st;
@@ -185,9 +220,28 @@ int mount_guest(const struct cfg *c)
     if (gmount("tmpfs", "tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777"))
         return 1;
 
-    if (c->x11 &&
+    if (c->fifo && mount_fifo()) return 1;
+
+    if (c->x11 == X11_YES &&
         gmount("/tmp/.X11-unix", "tmp/.X11-unix", NULL, MS_BIND, NULL))
         return 1;
+
+    if (c->x11 == X11_ISOLATED) {
+        /* only the nested server's socket, never the host display's */
+        char host[64], p[PATH_MAX];
+        snprintf(host, sizeof(host), "/tmp/.X11-unix/X%d", c->xdisplay);
+        guest_path(p, sizeof(p), "tmp/.X11-unix");
+        mkdir_p(p);
+        snprintf(p + strlen(p), sizeof(p) - strlen(p), "/X%d", c->xdisplay);
+        int fd = open(p, O_CREAT | O_WRONLY, 0600);
+        if (fd < 0) return 1;
+        close(fd);
+        if (nmnts >= MAXMNT || mount(host, p, NULL, MS_BIND, NULL)) {
+            perror("daemon: bind x socket");
+            return 1;
+        }
+        strcpy(mnts[nmnts++], p);
+    }
 
     /* portage and others refuse to work when this is not a real device */
     guest_path(p, sizeof(p), "dev/null");
@@ -220,16 +274,21 @@ void setup_dns(int net)
         fprintf(stderr, "daemon: warning: could not copy /etc/resolv.conf\n");
 }
 
-void setup_xauth(void)
+void setup_xauth(const struct cfg *c)
 {
     char src[PATH_MAX], dst[PATH_MAX];
-    const char *x = getenv("XAUTHORITY");
-    const char *u = getenv("SUDO_USER");
 
-    if (x && *x) snprintf(src, sizeof(src), "%s", x);
-    else if (u && valid(u))
-        snprintf(src, sizeof(src), "/home/%s/.Xauthority", u);
-    else return;
+    if (c->x11 == X11_ISOLATED) {
+        xauth_path(src, sizeof(src));      /* cookie of the nested server */
+    } else {
+        const char *x = getenv("XAUTHORITY");
+        const char *u = getenv("SUDO_USER");
+
+        if (x && *x) snprintf(src, sizeof(src), "%s", x);
+        else if (u && valid(u))
+            snprintf(src, sizeof(src), "/home/%s/.Xauthority", u);
+        else return;
+    }
 
     guest_path(dst, sizeof(dst), "home/app/.Xauthority");
     if (copy_file(src, dst, 0600, 1))

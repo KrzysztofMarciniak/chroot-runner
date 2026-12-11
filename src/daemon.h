@@ -17,11 +17,16 @@
 #define CACHE      "/var/cache/daemon"
 #define APPS       "/etc/daemon/apps"
 #define SHAREROOT  "/srv/daemon"
+#define FIFODIR    "/run/daemon"
 #define WRAPDIR    "/usr/local/bin/daemon"
 #define DAEMON_BIN "/usr/local/sbin/daemon"
 #define WRAP_MARK  "# daemon-wrapper"
 #define BASEDIR    "/etc/daemon/chrootbase"
 #define BASE_EXT   ".chroot_daemon"
+
+#define X11_NO       0
+#define X11_YES      1
+#define X11_ISOLATED 2   /* own nested X server (Xephyr) for the app */
 
 #define GUEST_UID 1000
 #define GUEST_GID 1000
@@ -47,8 +52,11 @@ struct share {
 /* app settings read from the APP.daemon file */
 struct cfg {
     int  net;                   /* NETWORK=yes */
-    int  x11;                   /* X11=yes */
+    int  x11;                   /* X11=no|yes|isolated */
+    int  xdisplay;              /* display number of the isolated X server */
+    char xsize[24];             /* X11_SIZE=1280x800, isolated only */
     int  seccomp;               /* SECCOMP=yes (default) */
+    int  fifo;                  /* FIFO=yes: command fifo, see daemon send */
     char base[64];              /* CHROOT_BASE=arch (default) */
     char local[PATH_MAX];       /* CHROOT_LOCAL=local tarball or dir (optional) */
     unsigned long long memlimit;/* bytes, 0 = none (MEMLIMIT, default 512mb) */
@@ -83,13 +91,20 @@ int  enter_ns(int net, int full);
 int  mount_guest(const struct cfg *c);
 void unmount_guest(void);
 void setup_dns(int net);
-void setup_xauth(void);
+void setup_xauth(const struct cfg *c);
+void xauth_path(char *out, size_t size);
 int  share_prepare(const struct share *s);
+void fifo_path(char *out, size_t size);
 
 /* isolate.c */
 int  cgroup_enter(const struct cfg *c);
 void cgroup_leave(void);
 int  guest_main(const char *rootfs, char **cmd);
+
+/* xnest.c */
+int  xiso_start(struct cfg *c);
+void xiso_stop(void);
+void xiso_kill(void);
 
 /* guest.c */
 int  lifecycle(const char *fn);
@@ -104,6 +119,7 @@ int  remove_app(void);
 int  add_app(const char *src);
 int  bin_app(void);
 int  enter_app(void);
+int  send_app(const char *cmd);
 int  share_app(void);
 
 #endif
