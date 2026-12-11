@@ -1,0 +1,14 @@
+NETWORK=no
+X11=no
+
+first_time() {
+    install_packages busybox
+}
+
+running() {
+    guest /usr/bin/busybox sh
+}
+
+daemon_exit() {
+    echo "busybox exit"
+}

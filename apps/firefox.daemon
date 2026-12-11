@@ -1,0 +1,16 @@
+# capabilities: yes/no
+NETWORK=yes
+X11=yes
+SHARE=rw
+
+first_time() {
+    install_packages firefox
+}
+
+running() {
+    guest /usr/bin/firefox
+}
+
+daemon_exit() {
+    echo "Firefox exited"
+}
