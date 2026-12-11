@@ -3,6 +3,8 @@
 char root[PATH_MAX];
 char config[PATH_MAX];
 char appname[NAME_MAX + 1];
+char selfexe[PATH_MAX];
+char basefile[PATH_MAX];
 
 void die(const char *s)
 {
@@ -15,6 +17,24 @@ int run(char *const args[])
     pid_t p = fork();
     if (p < 0) die("fork");
     if (!p) {
+        execvp(args[0], args);
+        perror(args[0]);
+        _exit(127);
+    }
+
+    int status;
+    if (waitpid(p, &status, 0) < 0) die("waitpid");
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+/* like run(), but the command's stdout is discarded */
+int run_quiet(char *const args[])
+{
+    pid_t p = fork();
+    if (p < 0) die("fork");
+    if (!p) {
+        int fd = open("/dev/null", O_WRONLY);
+        if (fd >= 0) { dup2(fd, 1); close(fd); }
         execvp(args[0], args);
         perror(args[0]);
         _exit(127);

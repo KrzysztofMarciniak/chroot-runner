@@ -1,117 +1,204 @@
 #include "daemon.h"
-#include <dirent.h>
+#include <signal.h>
+#include <sys/prctl.h>
 
-static int bootstrap(void)
+static int bootstrap(const struct cfg *c)
 {
-    char archive[PATH_MAX], tmp[PATH_MAX + 8];
+    struct baseinfo b;
+    char archive[PATH_MAX], tmp[PATH_MAX + 8], mark[PATH_MAX];
+    const char *local;
+
+    if (base_info(&b)) return 1;
+    local = c->local[0] ? c->local : b.local;
 
     if (mkdir_p(ROOTS) || mkdir_p(CACHE)) die("mkdir");
-
-    snprintf(archive, sizeof(archive), "%s/arch-bootstrap.tar.zst", CACHE);
-    snprintf(tmp, sizeof(tmp), "%s.tmp", archive);
-
-    unlink(tmp);
-
-    char *curl[] = {
-        "curl", "-fL", "--retry", "5", "--retry-all-errors",
-        "-o", tmp, ARCH_URL, NULL
-    };
-
-    if (run(curl)) {
-        unlink(tmp);
-        fprintf(stderr, "daemon: download failed\n");
-        return 1;
-    }
-
-    char *verify[] = {"tar", "--zstd", "-tf", tmp, NULL};
-    if (run(verify)) {
-        unlink(tmp);
-        fprintf(stderr, "daemon: invalid bootstrap archive\n");
-        return 1;
-    }
-
-    if (rename(tmp, archive)) die("rename");
-
     if (mkdir_p(root)) die("rootfs mkdir");
 
-    char *extract[] = {
-        "tar", "--zstd", "-xf", archive,
-        "-C", root, "--strip-components=1",
-        "root.x86_64", NULL
-    };
+    if (local[0]) {
+        struct stat st;
+        if (stat(local, &st)) { perror(local); return 1; }
+
+        if (S_ISDIR(st.st_mode)) {
+            char src[PATH_MAX + 4];
+            snprintf(src, sizeof(src), "%s/.", local);
+            char *cp[] = {"cp", "-a", "--", src, root, NULL};
+            if (run(cp)) goto fail;
+            goto done;
+        }
+        snprintf(archive, sizeof(archive), "%s", local);
+    } else {
+        if (!b.url[0]) {
+            fprintf(stderr, "daemon: base %s has no download; "
+                    "set CHROOT_LOCAL in the app config\n", c->base);
+            goto fail;
+        }
+        snprintf(archive, sizeof(archive), "%s/%s-bootstrap", CACHE, c->base);
+        if (access(archive, F_OK)) {
+            snprintf(tmp, sizeof(tmp), "%s.tmp", archive);
+            unlink(tmp);
+            char *curl[] = {
+                "curl", "-fL", "--retry", "5", "--retry-all-errors",
+                "-o", tmp, b.url, NULL
+            };
+            if (run(curl)) {
+                unlink(tmp);
+                fprintf(stderr, "daemon: download failed\n");
+                goto fail;
+            }
+            if (rename(tmp, archive)) die("rename");
+        }
+    }
+
+    char *verify[] = {"tar", "-tf", archive, NULL};
+    if (run_quiet(verify)) {
+        fprintf(stderr, "daemon: invalid archive: %s\n", archive);
+        goto fail;
+    }
+
+    char *extract[10];
+    char strip[48];
+    int n = 0;
+    extract[n++] = "tar";
+    extract[n++] = "-xpf";
+    extract[n++] = archive;
+    extract[n++] = "-C";
+    extract[n++] = root;
+    extract[n++] = "--numeric-owner";
+    if (b.strip > 0) {
+        snprintf(strip, sizeof(strip), "--strip-components=%d", b.strip);
+        extract[n++] = strip;
+    }
+    if (b.subdir[0]) extract[n++] = b.subdir;
+    extract[n] = NULL;
 
     if (run(extract)) {
         fprintf(stderr, "daemon: extraction failed\n");
-        return 1;
+        goto fail;
     }
 
-    char p[PATH_MAX];
-    guest_path(p, sizeof(p), "etc/pacman.d/mirrorlist");
-
-    FILE *fp = fopen(p, "w");
-    if (!fp) die("mirrorlist");
-    fprintf(fp, "Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n");
-    fclose(fp);
-
+done:
+    guest_path(mark, sizeof(mark), ".daemon-extracted");
+    close(open(mark, O_CREAT | O_WRONLY, 0644));
     return 0;
+
+fail: ;
+    char *rm[] = {"rm", "-rf", "--", root, NULL};
+    run(rm);
+    return 1;
 }
 
 int install_app(void)
 {
-    char marker[PATH_MAX], pacman[PATH_MAX];
+    char marker[PATH_MAX], extracted[PATH_MAX], etc[PATH_MAX];
     struct cfg c;
+
     guest_path(marker, sizeof(marker), ".daemon-installed");
-    guest_path(pacman, sizeof(pacman), "usr/bin/pacman");
+    guest_path(extracted, sizeof(extracted), ".daemon-extracted");
+    guest_path(etc, sizeof(etc), "etc");
 
     if (access(marker, F_OK) == 0) {
         printf("daemon: already installed\n");
         return 0;
     }
 
-    if (access(pacman, X_OK) != 0) {
+    if (cfg_load(&c)) return 1;
+
+    if (access(extracted, F_OK) && access(etc, F_OK)) {
         if (access(root, F_OK) == 0) {
             fprintf(stderr, "daemon: incomplete rootfs; remove it first\n");
             return 1;
         }
-        if (bootstrap()) return 1;
+        if (bootstrap(&c)) return 1;
     }
 
-    /* installing needs the network; no x11, no share */
-    memset(&c, 0, sizeof(c));
+    /* installing needs the network; no x11, no shares, no limits */
     c.net = 1;
-    if (enter_ns(1)) return 1;
+    c.x11 = 0;
+    c.nshare = 0;
+    if (enter_ns(1, 0)) return 1;
     if (mount_guest(&c)) {
         unmount_guest();
         return 1;
     }
     setup_dns(1);
 
-    char *keyinit[] = {"/usr/bin/pacman-key", "--init", NULL};
-    char *keypopulate[] = {
-        "/usr/bin/pacman-key", "--populate", "archlinux", NULL
-    };
-    char *useradd[] = {
-        "/usr/bin/useradd", "-m", "-u", "1000", "-U", "-s", "/bin/bash",
-        "app", NULL
-    };
-    char *hasuser[] = {"/usr/bin/id", "-u", "app", NULL};
-
-    if (guest_exec(keyinit) || guest_exec(keypopulate) ||
-        (guest_exec(hasuser) && guest_exec(useradd))) {
-        unmount_guest();
-        return 1;
-    }
-
-    int status = lifecycle("first_time");
+    int status = lifecycle("base_setup");
+    if (!status) status = lifecycle("first_time");
     unmount_guest();
 
-    if (status) return status;
+    if (status) {
+        fprintf(stderr, "daemon: install failed; look around with: "
+                "daemon enter %s\n", appname);
+        return status;
+    }
 
     int fd = open(marker, O_CREAT | O_WRONLY, 0644);
     if (fd < 0) die("marker");
     close(fd);
 
     return 0;
+}
+
+/* root shell in the chroot with the same mounts, for fixing and inspecting */
+int enter_app(void)
+{
+    char etc[PATH_MAX], bash[PATH_MAX];
+    struct cfg c;
+
+    guest_path(etc, sizeof(etc), "etc");
+    guest_path(bash, sizeof(bash), "bin/bash");
+    if (access(etc, F_OK)) {
+        fprintf(stderr, "daemon: no chroot yet; run: daemon install %s\n",
+                appname);
+        return 1;
+    }
+    if (cfg_load(&c)) return 1;
+
+    c.net = 1;
+    if (enter_ns(1, 0)) return 1;
+    if (mount_guest(&c)) {
+        unmount_guest();
+        return 1;
+    }
+    setup_dns(1);
+    if (c.x11) setup_xauth();
+
+    char *with_bash[] = {"chroot", root, "/bin/bash", "-l", NULL};
+    char *with_sh[] = {"chroot", root, "/bin/sh", NULL};
+    int status = run(access(bash, X_OK) == 0 ? with_bash : with_sh);
+
+    unmount_guest();
+    return status;
+}
+
+static pid_t init_pid;
+
+static void kill_init(int sig)
+{
+    (void)sig;
+    if (init_pid > 0) kill(init_pid, SIGKILL);
+}
+
+/* pid 1 of the app's pid namespace; when it exits everything else dies */
+static void app_init(const struct cfg *c)
+{
+    /* X11 cookies are bound to the host name: keep it when X11 is on */
+    if (!c->x11) (void)!sethostname(appname, strlen(appname));
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    setenv("DAEMON_SECCOMP", c->seccomp ? "1" : "0", 1);
+
+    if (mount_guest(c)) {
+        unmount_guest();
+        _exit(1);
+    }
+    setup_dns(c->net);
+    if (c->x11) setup_xauth();
+
+    int status = lifecycle("running");
+    lifecycle("daemon_exit");
+
+    unmount_guest();
+    _exit(status);
 }
 
 int run_app(void)
@@ -126,20 +213,27 @@ int run_app(void)
     }
 
     if (cfg_load(&c)) return 1;
-    if (enter_ns(c.net)) return 1;
-    if (mount_guest(&c)) {
-        unmount_guest();
-        return 1;
-    }
+    if (enter_ns(c.net, 1)) return 1;
+    cgroup_enter(&c);
 
-    setup_dns(c.net);
-    if (c.x11) setup_xauth();
+    /* first child after unshare(NEWPID) becomes pid 1 of the new namespace */
+    init_pid = fork();
+    if (init_pid < 0) die("fork");
+    if (init_pid == 0) app_init(&c);
 
-    int status = lifecycle("running");
-    lifecycle("daemon_exit");
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = kill_init;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+    signal(SIGINT, SIG_IGN);    /* ctrl-c goes to the app, not to us */
 
-    unmount_guest();
-    return status;
+    int status;
+    while (waitpid(init_pid, &status, 0) < 0)
+        if (errno != EINTR) die("waitpid");
+
+    cgroup_leave();
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 
 static int is_wrapper(const char *path)
@@ -190,46 +284,19 @@ int remove_app(void)
     return run(args);
 }
 
-/* prints the host path of the app's share point (created if default) */
+/* prints the host dirs of the app's share points, one per line */
 int share_app(void)
 {
     struct cfg c;
-    char p[PATH_MAX];
-
     if (cfg_load(&c)) return 1;
-    share_path(&c, p, sizeof(p));
-
-    struct stat st;
-    if (stat(p, &st) && !c.share_dir[0]) {
-        if (mkdir_p(p) || chown(p, GUEST_UID, GUEST_GID)) die(p);
+    if (!c.nshare) {
+        fprintf(stderr, "daemon: %s has SHARE=no\n", appname);
+        return 1;
     }
-    if (!c.share[0])
-        fprintf(stderr, "daemon: note: %s has SHARE=no\n", appname);
-    printf("%s\n", p);
-    return 0;
-}
-
-int list_apps(void)
-{
-    DIR *d = opendir(APPS);
-    if (!d) { perror("daemon: " APPS); return 1; }
-
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        char name[NAME_MAX + 1], marker[PATH_MAX + 64];
-        size_t n = strlen(e->d_name);
-        if (n <= 7 || strcmp(e->d_name + n - 7, ".daemon")) continue;
-
-        memcpy(name, e->d_name, n - 7);
-        name[n - 7] = 0;
-        if (!valid(name)) continue;
-
-        snprintf(marker, sizeof(marker), "%s/%s/.daemon-installed",
-                 ROOTS, name);
-        printf("%-20s %s\n", name,
-               access(marker, F_OK) == 0 ? "installed" : "not installed");
+    for (int i = 0; i < c.nshare; i++) {
+        if (share_prepare(&c.share[i])) return 1;
+        printf("%s\n", c.share[i].host);
     }
-    closedir(d);
     return 0;
 }
 
@@ -238,22 +305,31 @@ int add_app(const char *src)
     const char *base = strrchr(src, '/');
     base = base ? base + 1 : src;
 
-    size_t n = strlen(base);
+    size_t n = strlen(base), el;
+    const char *dir, *ext;
     char name[NAME_MAX + 1], dst[PATH_MAX];
 
-    if (n <= 7 || n > NAME_MAX || strcmp(base + n - 7, ".daemon")) {
-        fprintf(stderr, "daemon: expected a file named APP.daemon\n");
+    if (n > 7 && !strcmp(base + n - 7, ".daemon")) {
+        dir = APPS;
+        ext = ".daemon";
+    } else if (n > strlen(BASE_EXT) && !strcmp(base + n - strlen(BASE_EXT), BASE_EXT)) {
+        dir = BASEDIR;
+        ext = BASE_EXT;
+    } else {
+        fprintf(stderr, "daemon: expected APP.daemon or NAME" BASE_EXT "\n");
         return 1;
     }
-    memcpy(name, base, n - 7);
-    name[n - 7] = 0;
+    el = strlen(ext);
+    if (n - el > NAME_MAX) return 1;
+    memcpy(name, base, n - el);
+    name[n - el] = 0;
     if (!valid(name)) {
-        fprintf(stderr, "daemon: invalid application name\n");
+        fprintf(stderr, "daemon: invalid name\n");
         return 1;
     }
-    if (mkdir_p(APPS)) die("mkdir " APPS);
+    if (mkdir_p(dir)) die(dir);
 
-    snprintf(dst, sizeof(dst), "%s/%s.daemon", APPS, name);
+    snprintf(dst, sizeof(dst), "%s/%s%s", dir, name, ext);
     if (copy_file(src, dst, 0644, 0)) die(src);
     printf("daemon: added %s\n", name);
     return 0;

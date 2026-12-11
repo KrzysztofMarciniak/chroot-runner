@@ -1,8 +1,8 @@
 # daemon
 
-A small chroot application runner. Each app lives in its own Arch Linux
-rootfs and is described by a short shell script. The app only sees its own
-rootfs and an optional share point, not the host filesystem.
+A small chroot application runner. Each app lives in its own rootfs (Arch,
+Gentoo, or your own files) and is described by a short shell script. The app
+only sees its own rootfs and the share points you give it, not the host.
 
 ## Build and install
 
@@ -10,76 +10,131 @@ rootfs and an optional share point, not the host filesystem.
     sudo make install      # binary   -> /usr/local/sbin/daemon
                            # commands -> /usr/local/bin/daemon/ (put on PATH by
                            #             /etc/profile.d/daemon.sh; log in again)
-                           # configs  -> /etc/daemon/apps/
+                           # apps     -> /etc/daemon/apps/
+                           # bases    -> /etc/daemon/chrootbase/
                            # rootfs   -> /var/lib/daemon/rootfs/APP
                            # shares   -> /srv/daemon/APP
 
-Needs: a C compiler, `curl`, `tar` with zstd support, root privileges.
+Needs: a C compiler, `curl`, `tar` (with zstd/xz for the archives you use),
+root privileges. Cgroup limits need cgroup v2.
 
 Source layout (`src/`): `main.c` (commands), `app.c` (install, run, remove,
-list, add, bin, share), `mount.c` (namespaces, mounts, dns, share),
-`config.c` (reads APP.daemon), `guest.c` (runs things in the rootfs),
-`util.c` (helpers). No heap allocation: everything is on the stack or in
-fixed buffers.
+list, add, bin, share), `mount.c` (namespaces, mounts, dns, shares),
+`isolate.c` (cgroups, seccomp, the app process), `config.c` (reads APP.daemon
+and the base), `guest.c` (shell lifecycle), `util.c` (helpers). No heap
+allocation: everything is on the stack or in fixed buffers.
 
 ## Usage
 
-    daemon list                 list known apps and whether they are installed
-    daemon add FILE.daemon      copy an app config into /etc/daemon/apps/
-    daemon install APP          bootstrap Arch, create the rootfs, run first_time
+    daemon list [bases|apps|chroots]
+                                show bases, apps and chroots with their locations
+    daemon help                 short usage
+    daemon add FILE             copy FILE.daemon to /etc/daemon/apps/ or
+                                FILE.chroot_daemon to /etc/daemon/chrootbase/
+    daemon install APP          create the rootfs from the app's base, run
+                                base_setup and first_time
     daemon run APP              run the app
     daemon bin APP              create the command /usr/local/bin/daemon/APP
-    daemon share APP            print the host path of the app's share point
+    daemon enter APP            root shell in the chroot, mounted, with network
+                                (to inspect or fix an install)
+    daemon share APP            print the host dirs of the app's share points
     daemon remove APP           delete the app's rootfs and its command
 
 ## App config
 
-A config is a shell script named `APP.daemon`. It declares capabilities with
-variables and the lifecycle with functions.
+A config is a shell script named `APP.daemon`: settings are variables, the
+lifecycle is functions.
 
+    CHROOT_BASE=arch     # arch (default) | gentoo | minimal | your own base
+    CHROOT_LOCAL=/path   # use this tarball or directory instead of downloading
     NETWORK=yes          # yes | no (default no): no = loopback only
-    X11=no               # yes | no (default no): yes = X11 socket + Xauthority
-    SHARE=no             # no | ro | rw (default no): share point, see below
-    SHARE_DIR=/some/dir  # optional host dir for the share point
+    X11=no               # yes | no (default no)
+    SHARE=read+write     # read | write | read+write | no (default no)
+    SHAREDIR_HOST=/srv/daemon/a,/home/you/b     # optional, comma separated
+    SHAREDIR_GUEST=/mnt/a,/mnt/b                # optional, comma separated
+    MEMLIMIT=512mb       # default 512mb; k, mb, gb; max = unlimited
+    PIDLIMIT=512         # default 512 processes; 0 = unlimited
+    CPULIMIT=0           # cores, e.g. 1.5; 0 = unlimited (default)
+    SECCOMP=yes          # yes (default) | no
 
-    first_time() {       # once, at install (network always on)
-        install_packages nodejs npm
+    first_time() {       # once, at install (network always on, no limits)
+        install_packages firefox
     }
 
     init() { :; }        # optional, before every run
 
     running() {          # the app itself
-        guest /usr/bin/myapp
+        guest /usr/bin/firefox
     }
 
-    daemon_exit() {      # optional, after every run
-        echo "bye"
-    }
+    daemon_exit() { :; } # optional, after every run
 
 Helpers available in the config:
 
-    install_packages PKG...   pacman -Syu --needed inside the rootfs
-    update_packages           pacman -Syu inside the rootfs
+    install_packages PKG...   the base's package manager (pacman, emerge, ...)
+    update_packages           update everything in the rootfs
     guest CMD...              run CMD as the unprivileged user `app`
-                              (home /home/app, clean environment)
     $ROOTFS                   path of the app's rootfs on the host
 
-Examples are in `apps/` (`firefox`, `busybox`).
+Package names belong to the base: `firefox` on Arch, `www-client/firefox-bin`
+on Gentoo. Examples are in `apps/`.
 
-## Share point
+## Chroot bases
 
-Apps cannot see your files. To pass files in or out, give the app a share
-point: one host directory mounted at `/home/app/share` inside the app.
+A base decides where the rootfs comes from and how packages are installed.
+Bases live in `/etc/daemon/chrootbase/NAME.chroot_daemon` (sources in
+`chrootbase/`) and are selected with `CHROOT_BASE=NAME`.
 
-    SHARE=rw     app can read and write it
-    SHARE=ro     app can only read it
-    SHARE=no     nothing is shared (default)
+    arch      Arch Linux bootstrap, pacman
+    gentoo    latest Gentoo stage3 (openrc), emerge with binary packages
+    minimal   no download, no package manager: bring your own rootfs
 
-By default the host directory is `/srv/daemon/APP` (created on first use and
-owned by uid 1000, the guest user). To share a directory of yours instead,
-set `SHARE_DIR=/home/you/Downloads` in the config. It must exist, and for
-`rw` the guest user (uid 1000) needs write permission on it. The share is
-mounted `nosuid,nodev`. Nothing else on the host is reachable.
+Add your own with `daemon add mybase.chroot_daemon`. A base file is a shell
+script:
+
+    BASE_URL=https://example.org/rootfs.tar.xz   # or define base_url() { echo URL; }
+    BASE_LOCAL=/path/to/rootfs.tar.zst           # local file or directory instead
+    BASE_SUBDIR=root.x86_64                      # only this dir of the archive
+    BASE_STRIP=1                                 # path parts to strip
+
+    pkg_install() { chroot "$ROOTFS" /usr/bin/apk add "$@"; }
+    pkg_update()  { chroot "$ROOTFS" /usr/bin/apk upgrade; }
+    base_setup()  { add_guest_user; }            # once, after extraction
+
+`base_setup` must create the guest user `app` (uid 1000, home /home/app):
+use `useradd` inside the rootfs, or the built-in `add_guest_user` when the
+rootfs has no shadow tools.
+
+### Local files instead of a download
+
+    CHROOT_BASE=minimal
+    CHROOT_LOCAL=/home/you/rootfs.tar.zst     # any tar archive, or a directory
+
+`CHROOT_LOCAL` in the app config wins over `BASE_LOCAL` in the base, which
+wins over the download. It works with every base, so a local Arch or Gentoo
+tarball is fine. Downloads are cached in `/var/cache/daemon`; delete the
+file there to fetch a newer one.
+
+## Share points
+
+Apps cannot see your files. To pass files in or out, share directories:
+
+    SHARE=read+write
+    SHAREDIR_HOST=/srv/daemon/firefox,/home/you/docs
+    SHAREDIR_GUEST=/mnt/out,/mnt/docs
+
+Each host dir is mounted at its guest path (`nosuid,nodev`). `SHARE` is one
+mode for all shares, or one per share (`SHARE=read+write,read`).
+
+    read         read-only mount
+    read+write   read and write
+    write        a drop box: the app can add files but not list the dir.
+                 Enforced for the default dir only; for your own dirs
+                 you set the permissions
+
+With only `SHARE` set, one default share is used: host `/srv/daemon/APP`
+(created for you) at `/home/app/share`. Host dirs of your own must exist;
+the guest user is uid 1000, so it needs permission on them for writing.
 
     cp report.pdf "$(daemon share firefox)"/       # host -> app
     ls "$(daemon share firefox)"                   # app -> host
@@ -92,59 +147,73 @@ access to your home directory, ssh keys or browser profile.
     daemon add firefox.daemon
     daemon install firefox
     daemon bin firefox
-    firefox                     # NETWORK=yes X11=yes SHARE=rw
+    firefox
 
-Downloads end up in `/srv/daemon/firefox`.
-
-**Offline tool for sensitive files.** Convert, view or edit a file with a
-program that has no network at all, so it cannot send the file anywhere.
+**Offline tool for sensitive files.** Convert or edit a file with a program
+that has no network at all, so it cannot send the file anywhere.
 
     NETWORK=no
-    SHARE=rw
+    SHARE=read+write
     first_time() { install_packages ghostscript imagemagick; }
     running()    { guest /usr/bin/bash; }
-
-Put the file in the share, run the app, work on it in `~/share`.
 
 **Read-only viewer.** Open documents you do not trust without letting the
 viewer change or delete them.
 
     NETWORK=no
     X11=yes
-    SHARE=ro
-    SHARE_DIR=/home/you/inbox
+    SHARE=read
+    SHAREDIR_HOST=/home/you/inbox
 
-**Try software without polluting the host.** Different library versions,
-a tool you only need once, or a build that wants lots of packages. Install
-it in its own rootfs and delete it afterwards with `daemon remove APP`.
+**Your own rootfs.** Run a rootfs you built (debootstrap, buildroot, an
+exported container) without Arch or Gentoo.
 
-**Running closed-source apps.** Chat clients, game launchers and similar
-programs get their own filesystem and a clean environment (no host
-variables, no API keys), only the network and display they are given.
+    CHROOT_BASE=minimal
+    CHROOT_LOCAL=/home/you/debian-rootfs.tar.zst
+    running() { guest /bin/bash; }
 
-**Same app, separate identities.** Copy a config under another name to get
-a second rootfs, for example `firefox-work` and `firefox-personal`, each with
-its own profile and share.
+**A different distro for one app.** Software that is easy to get on Gentoo
+or needs old libraries gets its own base, and the rest stays on Arch.
+
+**Try software without polluting the host.** Install it in its own rootfs,
+delete it with `daemon remove APP`.
+
+**Same app, separate identities.** Copy a config under another name for a
+second rootfs, for example `firefox-work` and `firefox-personal`.
 
 ## Isolation
 
 Every run gets:
 
-- a private mount namespace (mounts disappear when the app exits)
+- private mount, pid, ipc and uts namespaces; the app sees only its own
+  processes, and everything in it is killed when the app exits
 - a private, empty network namespace when `NETWORK=no`
-- a minimal `/dev` (null, zero, full, random, urandom, tty, pts, shm)
-- tmpfs `/tmp` and `/run`, read-only `/sys`
-- a real copy of the host `/etc/resolv.conf` (when `NETWORK=yes`)
+- `pivot_root` into the rootfs: the host root is unmounted for the app, so
+  there is no chroot escape
+- all capabilities dropped, uid 1000, `no_new_privs`, clean environment
+- a seccomp filter that denies mount, module loading, bpf, perf, keyctl,
+  reboot, clock changes and similar (`SECCOMP=no` turns it off)
+- cgroup v2 limits: memory (default 512mb, no swap), processes, cpu
+- a minimal `/dev`, tmpfs `/tmp` and `/run`, read-only `/sys`
+- a real copy of the host `/etc/resolv.conf` when `NETWORK=yes`
 - the X11 socket and Xauthority only when `X11=yes`
-- only the share point from the host, and only when `SHARE` is set
-- an unprivileged user (`guest`), with the host environment stripped
+- only the share points from the host
 
-chroot is not a hard security boundary: code running as root inside can
-escape. Use `guest` for the app itself and keep `first_time` for trusted
-package installs only. X11 apps can read other X11 clients' windows and
-keystrokes; do not treat `X11=yes` as isolated from your desktop.
+Not isolated: `X11=yes` lets the app see other X11 clients' windows and
+keystrokes. Installing (`first_time`, `base_setup`) runs as root without
+limits, so only install packages you trust. The kernel is shared, so kernel
+bugs apply. Not provided: GPU, audio, D-Bus.
 
-Not provided: GPU, audio, D-Bus.
+## Troubleshooting
+
+**`'/dev/null' is not a character device`** (portage, or daemon itself): the
+host's `/dev/null` was replaced by a regular file, usually by gpg running in
+a chroot that had the host `/dev` bind-mounted (older versions did that).
+daemon now works around it with a fresh node and prints a warning; fix the
+host with `rm /dev/null; mknod -m 666 /dev/null c 1 3`.
+
+**Install failed halfway:** `daemon enter APP` opens a root shell in the
+chroot with the same mounts and network, to look around or finish by hand.
 
 ## License
 

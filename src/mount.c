@@ -3,23 +3,27 @@
 #include <sys/ioctl.h>
 #include <net/if.h>
 #include <sched.h>
+#include <sys/sysmacros.h>
 
 #define MAXMNT 32
 
 static char mnts[MAXMNT][PATH_MAX];
 static int nmnts;
 
-/* private mount namespace; optionally a private (empty) network namespace */
-int enter_ns(int net)
+/* private mount namespace; full = also own pid/ipc/uts namespaces (the
+   caller must fork next: the child becomes pid 1); net=0 = empty network */
+int enter_ns(int net, int full)
 {
-    if (unshare(CLONE_NEWNS)) { perror("daemon: unshare mnt"); return 1; }
+    int fl = CLONE_NEWNS;
+    if (full) fl |= CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS;
+    if (!net) fl |= CLONE_NEWNET;
+
+    if (unshare(fl)) { perror("daemon: unshare"); return 1; }
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) {
         perror("daemon: make-private");
         return 1;
     }
     if (net) return 0;
-
-    if (unshare(CLONE_NEWNET)) { perror("daemon: unshare net"); return 1; }
 
     int s = socket(AF_INET, SOCK_DGRAM, 0);
     struct ifreq ifr;
@@ -48,67 +52,97 @@ static int gmount(const char *src, const char *rel, const char *type,
     return 0;
 }
 
-static int gbind_node(const char *host, const char *rel)
+/* /dev/NAME in the guest: a bind of the host node when that is the real
+   device (it cannot be unlinked), else a fresh node, so a damaged host
+   /dev cannot break the guest */
+static int gdev_node(const char *name, unsigned maj, unsigned min)
 {
-    char p[PATH_MAX];
-    if (nmnts >= MAXMNT) return -1;
-    guest_path(p, sizeof(p), rel);
-    int fd = open(p, O_CREAT | O_WRONLY, 0666);
-    if (fd < 0) return -1;
-    close(fd);
-    if (mount(host, p, NULL, MS_BIND, NULL)) {
-        fprintf(stderr, "daemon: bind %s: %s\n", host, strerror(errno));
-        return -1;
-    }
-    strcpy(mnts[nmnts++], p);
-    return 0;
-}
-
-int share_path(const struct cfg *c, char *out, size_t size)
-{
-    if (c->share_dir[0])
-        snprintf(out, size, "%s", c->share_dir);
-    else
-        snprintf(out, size, "%s/%s", SHAREROOT, appname);
-    return 0;
-}
-
-/* host directory -> /home/app/share, nosuid/nodev, optionally read-only */
-static int mount_share(const struct cfg *c)
-{
-    char host[PATH_MAX], target[PATH_MAX];
+    char host[64], rel[64], p[PATH_MAX];
     struct stat st;
 
-    share_path(c, host, sizeof(host));
-    if (stat(host, &st)) {
-        if (c->share_dir[0]) {
-            fprintf(stderr, "daemon: share dir missing: %s\n", host);
-            return 1;
+    snprintf(host, sizeof(host), "/dev/%s", name);
+    snprintf(rel, sizeof(rel), "dev/%s", name);
+    guest_path(p, sizeof(p), rel);
+
+    if (stat(host, &st) == 0 && S_ISCHR(st.st_mode) &&
+        st.st_rdev == makedev(maj, min)) {
+        if (nmnts >= MAXMNT) return -1;
+        int fd = open(p, O_CREAT | O_WRONLY, 0666);
+        if (fd < 0) return -1;
+        close(fd);
+        if (mount(host, p, NULL, MS_BIND, NULL)) {
+            fprintf(stderr, "daemon: bind %s: %s\n", host, strerror(errno));
+            return -1;
         }
-        if (mkdir_p(host) || chown(host, GUEST_UID, GUEST_GID)) {
-            perror(host);
-            return 1;
-        }
+        strcpy(mnts[nmnts++], p);
+        return 0;
     }
 
-    if (gmount(host, "home/app/share", NULL, MS_BIND, NULL)) return 1;
+    fprintf(stderr, "daemon: warning: host %s is not the device %u:%u; "
+            "using a new node (fix it: rm %s; mknod -m 666 %s c %u %u)\n",
+            host, maj, min, host, host, maj, min);
+    if (mknod(p, S_IFCHR | 0666, makedev(maj, min))) {
+        perror(p);
+        return -1;
+    }
+    chmod(p, 0666);
+    return 0;
+}
 
-    guest_path(target, sizeof(target), "home/app/share");
-    unsigned long fl = MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV;
-    if (!strcmp(c->share, "ro")) fl |= MS_RDONLY;
-    if (mount(NULL, target, NULL, fl, NULL)) {
-        perror("daemon: remount share");
-        return 1;
+/* make sure the host dir exists; default dirs get their owner and mode */
+int share_prepare(const struct share *s)
+{
+    struct stat st;
+    if (stat(s->host, &st)) {
+        if (!s->dflt) {
+            fprintf(stderr, "daemon: share dir missing: %s\n", s->host);
+            return 1;
+        }
+        if (mkdir_p(s->host)) { perror(s->host); return 1; }
+    }
+    if (s->dflt) {
+        if (s->mode == SH_WRITE) {
+            /* drop box: the app can add files but not list the directory */
+            (void)!chown(s->host, 0, 0);
+            chmod(s->host, 01733);
+        } else {
+            (void)!chown(s->host, GUEST_UID, GUEST_GID);
+        }
+    } else if (s->mode == SH_WRITE) {
+        fprintf(stderr, "daemon: note: write-only is only enforced for the "
+                "default dir; %s stays readable\n", s->host);
+    }
+    return 0;
+}
+
+/* host dir -> guest path, nosuid/nodev, read-only when mode is read */
+static int mount_shares(const struct cfg *c)
+{
+    for (int i = 0; i < c->nshare; i++) {
+        const struct share *s = &c->share[i];
+        char target[PATH_MAX];
+
+        if (share_prepare(s)) return 1;
+        if (gmount(s->host, s->guest + 1, NULL, MS_BIND, NULL)) return 1;
+
+        guest_path(target, sizeof(target), s->guest + 1);
+        unsigned long fl = MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV;
+        if (s->mode == SH_READ) fl |= MS_RDONLY;
+        if (mount(NULL, target, NULL, fl, NULL)) {
+            perror("daemon: remount share");
+            return 1;
+        }
     }
     return 0;
 }
 
 int mount_guest(const struct cfg *c)
 {
-    static const char *nodes[] = {
-        "null", "zero", "full", "random", "urandom", "tty", NULL
+    static const struct { const char *name; unsigned maj, min; } nodes[] = {
+        {"null", 1, 3}, {"zero", 1, 5}, {"full", 1, 7},
+        {"random", 1, 8}, {"urandom", 1, 9}, {"tty", 5, 0},
     };
-    char host[64], rel[64], p[PATH_MAX];
+    char p[PATH_MAX];
 
     /* make the rootfs a mount point so the guest's /proc/mounts has a "/"
        (pacman's disk-space check needs it; arch-chroot does the same) */
@@ -127,11 +161,8 @@ int mount_guest(const struct cfg *c)
     /* minimal /dev: host disks and other devices are not visible */
     if (gmount("tmpfs", "dev", "tmpfs", MS_NOSUID, "mode=755,size=1m"))
         return 1;
-    for (int i = 0; nodes[i]; i++) {
-        snprintf(host, sizeof(host), "/dev/%s", nodes[i]);
-        snprintf(rel, sizeof(rel), "dev/%s", nodes[i]);
-        if (gbind_node(host, rel)) return 1;
-    }
+    for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
+        if (gdev_node(nodes[i].name, nodes[i].maj, nodes[i].min)) return 1;
     if (gmount("devpts", "dev/pts", "devpts", MS_NOSUID | MS_NOEXEC,
                "newinstance,ptmxmode=0666,mode=620,gid=5"))
         return 1;
@@ -158,8 +189,15 @@ int mount_guest(const struct cfg *c)
         gmount("/tmp/.X11-unix", "tmp/.X11-unix", NULL, MS_BIND, NULL))
         return 1;
 
-    if (c->share[0] && mount_share(c)) return 1;
-    return 0;
+    /* portage and others refuse to work when this is not a real device */
+    guest_path(p, sizeof(p), "dev/null");
+    struct stat st;
+    if (stat(p, &st) || !S_ISCHR(st.st_mode)) {
+        fprintf(stderr, "daemon: %s is not a character device after mounting\n", p);
+        return 1;
+    }
+
+    return mount_shares(c);
 }
 
 void unmount_guest(void)

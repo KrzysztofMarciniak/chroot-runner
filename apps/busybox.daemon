@@ -1,5 +1,6 @@
 NETWORK=no
 X11=no
+CHROOT_BASE=gentoo
 
 first_time() {
     install_packages busybox

@@ -1,21 +1,41 @@
 #include "daemon.h"
 
+static int usage(int err)
+{
+    fprintf(err ? stderr : stdout,
+        "usage: daemon COMMAND [ARG]\n\n"
+        "  list [bases|apps|chroots]  show bases, apps and chroots with locations\n"
+        "  add FILE                   add FILE.daemon (app) or FILE.chroot_daemon (base)\n"
+        "  install APP                create the chroot and run first_time\n"
+        "  run APP                    run the app\n"
+        "  bin APP                    create the command " WRAPDIR "/APP\n"
+        "  enter APP                  root shell in the chroot (mounted, with network)\n"
+        "  share APP                  print the app's shared host dirs\n"
+        "  remove APP                 delete the app's chroot and command\n"
+        "  help                       this text\n");
+    return err;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 2 || argc > 3) {
-        fprintf(stderr,
-                "Usage: daemon list\n"
-                "       daemon add FILE.daemon\n"
-                "       daemon {install|run|remove|bin|share} APP\n");
-        return 1;
+    ssize_t n = readlink("/proc/self/exe", selfexe, sizeof(selfexe) - 1);
+    if (n < 0) die("readlink /proc/self/exe");
+    selfexe[n] = 0;
+
+    /* internal: run a command inside an app's rootfs (see guest.c) */
+    if (argc >= 4 && !strcmp(argv[1], "_guest")) {
+        if (getuid() != 0) return 1;
+        return guest_main(argv[2], argv + 3);
     }
 
-    if (!strcmp(argv[1], "list") && argc == 2) return list_apps();
+    if (argc < 2 || !strcmp(argv[1], "help") || !strcmp(argv[1], "-h") ||
+        !strcmp(argv[1], "--help"))
+        return usage(argc < 2);
 
-    if (argc != 3) {
-        fprintf(stderr, "daemon: missing argument\n");
-        return 1;
-    }
+    if (!strcmp(argv[1], "list") && argc <= 3)
+        return list_cmd(argc == 3 ? argv[2] : NULL);
+
+    if (argc != 3) return usage(1);
 
     if (getuid() != 0) {
         fprintf(stderr, "daemon: root privileges required\n");
@@ -35,6 +55,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "run"))     return run_app();
     if (!strcmp(argv[1], "remove"))  return remove_app();
     if (!strcmp(argv[1], "bin"))     return bin_app();
+    if (!strcmp(argv[1], "enter"))   return enter_app();
     if (!strcmp(argv[1], "share"))   return share_app();
 
     fprintf(stderr, "daemon: unknown command\n");

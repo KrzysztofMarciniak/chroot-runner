@@ -1,0 +1,11 @@
+# Minimal: nothing is downloaded and there is no package manager.
+# Use it with your own rootfs (tarball or directory), either here:
+#   BASE_LOCAL=/path/to/rootfs.tar.zst
+# or per app in the app config:
+#   CHROOT_BASE=minimal
+#   CHROOT_LOCAL=/path/to/rootfs
+BASE_STRIP=0
+
+base_setup() {
+    add_guest_user
+}

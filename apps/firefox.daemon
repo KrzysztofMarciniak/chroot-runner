@@ -1,7 +1,9 @@
-# capabilities: yes/no
+# capabilities
 NETWORK=yes
 X11=yes
-SHARE=rw
+SHARE=read+write           # read | write | read+write | no
+MEMLIMIT=2gb               # default 512mb
+SECCOMP=no                 # firefox's own sandbox needs chroot/mount syscalls
 
 first_time() {
     install_packages firefox

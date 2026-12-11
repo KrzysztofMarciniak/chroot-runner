@@ -24,7 +24,9 @@ install: daemon
 	install -d /var/lib/daemon/rootfs
 	install -d /var/cache/daemon
 	install -d /srv/daemon
+	install -d /etc/daemon/chrootbase
 	install -m644 apps/*.daemon /etc/daemon/apps/
+	install -m644 chrootbase/*.chroot_daemon /etc/daemon/chrootbase/
 
 clean:
 	rm -rf daemon build
