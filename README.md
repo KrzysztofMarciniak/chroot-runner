@@ -39,6 +39,7 @@ allocation: everything is on the stack or in fixed buffers.
     daemon enter APP            root shell in the chroot, mounted, with network
                                 (to inspect or fix an install)
     daemon share APP            print the host dirs of the app's share points
+    daemon encrypt-key APP      set or change the passphrase (ENCRYPTION=yes)
     daemon remove APP           delete the app's rootfs and its command
 
 ## App config
@@ -58,6 +59,9 @@ lifecycle is functions.
     PIDLIMIT=512         # default 512 processes; 0 = unlimited
     CPULIMIT=0           # cores, e.g. 1.5; 0 = unlimited (default)
     SECCOMP=yes          # yes (default) | no
+    ENCRYPTION=yes       # yes | no (default): rootfs in a LUKS2 image
+    ENCRYPTION_KEY=/path # optional keyfile (created if missing); default: ask
+    ENCRYPTION_SIZE=8gb  # image size, sparse (default 8gb)
     FIFO=no              # yes: command fifo for "daemon send", see below
 
     first_run() {       # once, at install (network always on, no limits)
@@ -263,3 +267,14 @@ chroot with the same mounts and network, to look around or finish by hand.
 ## License
 
 See LICENSE.
+
+## Encryption at rest
+
+With `ENCRYPTION=yes` the app's rootfs lives in a LUKS2 image,
+`/var/lib/daemon/images/APP.luks`. `daemon install` creates it and asks for a
+passphrase; `daemon run` and `daemon enter` ask for it again. The decrypted
+tree is mounted only inside the app's private mount namespace and is closed
+when the command ends. `daemon encrypt-key APP` changes the passphrase (with
+`ENCRYPTION_KEY` set it adds a passphrase next to the keyfile). Needs
+`cryptsetup` and `mkfs.ext4` on the host. Shares (`SHAREDIR_HOST`) are not
+encrypted. Lose the passphrase or keyfile and the data is gone.

@@ -1,6 +1,6 @@
 #include "daemon.h"
 
-#define NLINES 13
+#define NLINES 16
 
 static void chomp(char *s)
 {
@@ -131,7 +131,8 @@ int cfg_load(struct cfg *c)
              " echo \"${PIDLIMIT:-512}\"; echo \"${CPULIMIT:-0}\";"
              " echo \"${SECCOMP:-yes}\"; echo \"${CHROOT_BASE:-arch}\";"
              " echo \"$CHROOT_LOCAL\"; echo \"${FIFO:-no}\";"
-             " echo \"${X11_SIZE:-1280x800}\"", config);
+             " echo \"${X11_SIZE:-1280x800}\"; echo \"${ENCRYPTION:-no}\";"
+             " echo \"$ENCRYPTION_KEY\"; echo \"${ENCRYPTION_SIZE:-8gb}\"", config);
 
     FILE *fp = popen(cmd, "r");
     if (!fp) die("popen");
@@ -159,6 +160,18 @@ int cfg_load(struct cfg *c)
     snprintf(c->xsize, sizeof(c->xsize), "%ux%u", xw, xh);
     c->seccomp = strcmp(v[8], "no") != 0;
     c->fifo = !strcmp(v[11], "yes");
+
+    if (!strcmp(v[13], "yes")) c->enc = 1;
+    else if (strcmp(v[13], "no")) {
+        fprintf(stderr, "daemon: ENCRYPTION must be yes or no\n");
+        return 1;
+    }
+    if (v[14][0] && clean_path(v[14], "ENCRYPTION_KEY")) return 1;
+    snprintf(c->enckey, sizeof(c->enckey), "%s", v[14]);
+    if (parse_size(v[15], &c->encsize) || c->encsize < (64ULL << 20)) {
+        fprintf(stderr, "daemon: bad ENCRYPTION_SIZE (min 64mb): %s\n", v[15]);
+        return 1;
+    }
 
     if (load_shares(c, v[2], v[3], v[4])) return 1;
 

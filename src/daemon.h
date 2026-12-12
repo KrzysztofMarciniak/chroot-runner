@@ -17,6 +17,7 @@
 #define CACHE      "/var/cache/daemon"
 #define APPS       "/etc/daemon/apps"
 #define SHAREROOT  "/srv/daemon"
+#define IMGDIR     "/var/lib/daemon/images"
 #define FIFODIR    "/run/daemon"
 #define WRAPDIR    "/usr/local/bin/daemon"
 #define DAEMON_BIN "/usr/local/sbin/daemon"
@@ -62,6 +63,9 @@ struct cfg {
     unsigned long long memlimit;/* bytes, 0 = none (MEMLIMIT, default 512mb) */
     unsigned long long pidlimit;/* 0 = none (PIDLIMIT, default 512) */
     double cpulimit;            /* cores, 0 = none (CPULIMIT) */
+    int  enc;                   /* ENCRYPTION=yes: rootfs in a LUKS2 image */
+    char enckey[PATH_MAX];      /* ENCRYPTION_KEY=keyfile (optional, else ask) */
+    unsigned long long encsize; /* ENCRYPTION_SIZE, default 8gb (sparse file) */
     int  nshare;
     struct share share[MAXSHARE];
 };
@@ -111,6 +115,15 @@ int  lifecycle(const char *fn);
 
 /* list.c */
 int  list_cmd(const char *what);
+
+/* crypt.c */
+int  crypt_prepare(const struct cfg *c, int *fresh); /* create or open */
+int  crypt_open(const struct cfg *c);                /* open existing */
+int  crypt_mount(void);                              /* mount on root */
+void crypt_close(void);                              /* umount + close */
+void crypt_destroy(void);                            /* delete the image */
+int  crypt_is_open(void);
+int  encrypt_key_app(void);
 
 /* app.c */
 int  install_app(void);

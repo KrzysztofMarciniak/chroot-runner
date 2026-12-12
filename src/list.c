@@ -108,17 +108,20 @@ static void list_apps(void)
 
     for (int i = 0; i < n; i++) {
         char p[PBUF], base[64], cmdp[PBUF];
-        int inst;
+        int inst, enc;
 
         snprintf(p, sizeof(p), "%s/%.255s/.daemon-installed", ROOTS, names[i]);
         inst = access(p, F_OK) == 0;
+        snprintf(p, sizeof(p), "%s/%.255s.luks", IMGDIR, names[i]);
+        enc = access(p, F_OK) == 0;
         app_base(names[i], base, sizeof(base));
 
         snprintf(cmdp, sizeof(cmdp), "%s/%.255s", WRAPDIR, names[i]);
         if (access(cmdp, F_OK)) snprintf(cmdp, sizeof(cmdp), "-");
 
         printf("  %-*s  ", w, names[i]);
-        state(inst ? "installed" : "not installed", inst, 13);
+        if (enc) state("encrypted", 1, 13);
+        else state(inst ? "installed" : "not installed", inst, 13);
         printf("  %-8s  %-*s  %s/%s.daemon\n", base,
                (int)(sizeof(WRAPDIR) + w), cmdp, APPS, names[i]);
     }
@@ -136,15 +139,18 @@ static void list_chroots(void)
 
     for (int i = 0; i < n; i++) {
         char p[PBUF];
-        int inst, orphan;
+        int inst, orphan, enc;
 
         snprintf(p, sizeof(p), "%s/%.255s/.daemon-installed", ROOTS, names[i]);
         inst = access(p, F_OK) == 0;
+        snprintf(p, sizeof(p), "%s/%.255s.luks", IMGDIR, names[i]);
+        enc = access(p, F_OK) == 0;
         snprintf(p, sizeof(p), "%s/%.255s.daemon", APPS, names[i]);
         orphan = access(p, F_OK) != 0;
 
         printf("  %-*s  ", w, names[i]);
-        state(inst ? "installed" : "incomplete", inst, 13);
+        if (enc) state("encrypted", 1, 13);
+        else state(inst ? "installed" : "incomplete", inst, 13);
         printf("  %s/%s%s\n", ROOTS, names[i], orphan ? "  (no app config)" : "");
     }
     printf("\n");

@@ -91,24 +91,36 @@ int install_app(void)
 {
     char marker[PATH_MAX], extracted[PATH_MAX], etc[PATH_MAX];
     struct cfg c;
+    int rc = 1, ns = 0, fresh = 0, wipe = 0, status;
 
     guest_path(marker, sizeof(marker), ".daemon-installed");
     guest_path(extracted, sizeof(extracted), ".daemon-extracted");
     guest_path(etc, sizeof(etc), "etc");
 
-    if (access(marker, F_OK) == 0) {
-        printf("daemon: already installed\n");
-        return 0;
-    }
-
     if (cfg_load(&c)) return 1;
 
-    if (access(extracted, F_OK) && access(etc, F_OK)) {
-        if (access(root, F_OK) == 0) {
-            fprintf(stderr, "daemon: incomplete rootfs; remove it first\n");
+    if (c.enc) {
+        if (crypt_prepare(&c, &fresh)) return 1;
+        if (enter_ns(1, 0) || crypt_mount()) {
+            crypt_close();
+            if (fresh) crypt_destroy();
             return 1;
         }
-        if (bootstrap(&c)) return 1;
+        ns = 1;
+    }
+
+    if (access(marker, F_OK) == 0) {
+        printf("daemon: already installed\n");
+        rc = 0;
+        goto out;
+    }
+
+    if (access(extracted, F_OK) && access(etc, F_OK)) {
+        if (!c.enc && access(root, F_OK) == 0) {
+            fprintf(stderr, "daemon: incomplete rootfs; remove it first\n");
+            goto out;
+        }
+        if (bootstrap(&c)) { wipe = c.enc; goto out; }
     }
 
     /* installing needs the network; no x11, no shares, no limits */
@@ -116,28 +128,35 @@ int install_app(void)
     c.x11 = 0;
     c.nshare = 0;
     c.fifo = 0;
-    if (enter_ns(1, 0)) return 1;
+    if (!ns && enter_ns(1, 0)) goto out;
     if (mount_guest(&c)) {
         unmount_guest();
-        return 1;
+        goto out;
     }
     setup_dns(1);
 
-    int status = lifecycle("base_setup");
+    status = lifecycle("base_setup");
     if (!status) status = lifecycle("first_run");
     unmount_guest();
 
     if (status) {
         fprintf(stderr, "daemon: install failed; look around with: "
                 "daemon enter %s\n", appname);
-        return status;
+        rc = status;
+        goto out;
     }
 
     int fd = open(marker, O_CREAT | O_WRONLY, 0644);
-    if (fd < 0) die("marker");
+    if (fd < 0) { perror("daemon: marker"); goto out; }
     close(fd);
+    rc = 0;
 
-    return 0;
+out:
+    if (c.enc) {
+        crypt_close();
+        if (wipe) crypt_destroy();
+    }
+    return rc;
 }
 
 /* root shell in the chroot with the same mounts, for fixing and inspecting */
@@ -145,32 +164,42 @@ int enter_app(void)
 {
     char etc[PATH_MAX], bash[PATH_MAX];
     struct cfg c;
+    int status = 1;
 
     guest_path(etc, sizeof(etc), "etc");
     guest_path(bash, sizeof(bash), "bin/bash");
-    if (access(etc, F_OK)) {
+    if (cfg_load(&c)) return 1;
+    if (!c.enc && access(etc, F_OK)) {
         fprintf(stderr, "daemon: no chroot yet; run: daemon install %s\n",
                 appname);
         return 1;
     }
-    if (cfg_load(&c)) return 1;
+    if (c.enc && crypt_open(&c)) return 1;
 
     c.net = 1;
     c.fifo = 0;
     if (c.x11 == X11_ISOLATED) c.x11 = X11_NO;   /* no nested server here */
-    if (enter_ns(1, 0)) return 1;
+    if (enter_ns(1, 0)) goto out;
+    if (c.enc && crypt_mount()) goto out;
+    if (access(etc, F_OK)) {
+        fprintf(stderr, "daemon: no chroot yet; run: daemon install %s\n",
+                appname);
+        goto out;
+    }
     if (mount_guest(&c)) {
         unmount_guest();
-        return 1;
+        goto out;
     }
     setup_dns(1);
     if (c.x11) setup_xauth(&c);
 
     char *with_bash[] = {"chroot", root, "/bin/bash", "-l", NULL};
     char *with_sh[] = {"chroot", root, "/bin/sh", NULL};
-    int status = run(access(bash, X_OK) == 0 ? with_bash : with_sh);
+    status = run(access(bash, X_OK) == 0 ? with_bash : with_sh);
 
     unmount_guest();
+out:
+    if (c.enc) crypt_close();
     return status;
 }
 
@@ -211,29 +240,31 @@ static void app_init(const struct cfg *c)
     _exit(status);
 }
 
-int run_app(void)
+/* the part of "run" that lives in the app's namespaces; for ENCRYPTION=yes it
+   runs in its own process, because once pid 1 of a pid namespace has died the
+   process that unshared it can no longer fork (ENOMEM), and closing the
+   volume needs fork+exec */
+static int run_inner(struct cfg *c)
 {
     char marker[PATH_MAX];
-    struct cfg c;
     guest_path(marker, sizeof(marker), ".daemon-installed");
 
-    if (access(marker, F_OK)) {
-        fprintf(stderr, "daemon: app not installed\n");
-        return 1;
-    }
-
-    if (cfg_load(&c)) return 1;
-    if (c.x11 == X11_ISOLATED && xiso_start(&c)) return 1;
-    if (enter_ns(c.net, 1)) {
+    if (c->x11 == X11_ISOLATED && xiso_start(c)) return 1;
+    if (enter_ns(c->net, 1) || (c->enc && crypt_mount())) {
         xiso_stop();
         return 1;
     }
-    cgroup_enter(&c);
+    if (c->enc && access(marker, F_OK)) {
+        fprintf(stderr, "daemon: app not installed\n");
+        xiso_stop();
+        return 1;
+    }
+    cgroup_enter(c);
 
     /* first child after unshare(NEWPID) becomes pid 1 of the new namespace */
     init_pid = fork();
     if (init_pid < 0) { xiso_stop(); die("fork"); }
-    if (init_pid == 0) app_init(&c);
+    if (init_pid == 0) app_init(c);
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -251,6 +282,47 @@ int run_app(void)
     char fifo[PATH_MAX];
     fifo_path(fifo, sizeof(fifo));
     unlink(fifo);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+static pid_t worker;
+
+static void fwd_signal(int sig)
+{
+    if (worker > 0) kill(worker, sig);
+}
+
+int run_app(void)
+{
+    char marker[PATH_MAX];
+    struct cfg c;
+    guest_path(marker, sizeof(marker), ".daemon-installed");
+
+    if (cfg_load(&c)) return 1;
+    if (!c.enc) {
+        if (access(marker, F_OK)) {
+            fprintf(stderr, "daemon: app not installed\n");
+            return 1;
+        }
+        return run_inner(&c);
+    }
+
+    if (crypt_open(&c)) return 1;
+    worker = fork();
+    if (worker < 0) { crypt_close(); die("fork"); }
+    if (worker == 0) _exit(run_inner(&c));
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = fwd_signal;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+    signal(SIGINT, SIG_IGN);
+
+    int status;
+    while (waitpid(worker, &status, 0) < 0)
+        if (errno != EINTR) break;
+    crypt_close();
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 
@@ -297,8 +369,14 @@ int remove_app(void)
     char p[PATH_MAX];
     char *args[] = {"rm", "-rf", "--", root, NULL};
 
+    if (crypt_is_open()) {
+        fprintf(stderr, "daemon: %s: encrypted volume is open "
+                "(running?)\n", appname);
+        return 1;
+    }
     snprintf(p, sizeof(p), "%s/%s", WRAPDIR, appname);
     if (is_wrapper(p)) unlink(p);
+    crypt_destroy();
     return run(args);
 }
 

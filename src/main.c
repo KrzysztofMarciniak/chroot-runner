@@ -12,6 +12,7 @@ static int usage(int err)
         "  send APP CMD...            run CMD in the app (needs FIFO=yes)\n"
         "  enter APP                  root shell in the chroot (mounted, with network)\n"
         "  share APP                  print the app's shared host dirs\n"
+        "  encrypt-key APP            set/change the passphrase (ENCRYPTION=yes)\n"
         "  remove APP                 delete the app's chroot and command\n"
         "  help                       this text\n");
     return err;
@@ -76,6 +77,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "bin"))     return bin_app();
     if (!strcmp(argv[1], "enter"))   return enter_app();
     if (!strcmp(argv[1], "share"))   return share_app();
+    if (!strcmp(argv[1], "encrypt-key")) return encrypt_key_app();
 
     fprintf(stderr, "daemon: unknown command\n");
     return 1;

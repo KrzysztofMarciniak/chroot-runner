@@ -1,23 +1,18 @@
-# sqlite3 in a tight box:
-#  - no network, safe mode (no .shell/.system/.load)
-#  - input files are read-only: host /srv/daemon/arch-hardened-sqlite/in -> /mnt/in
-#  - the database and results go to:  .../out -> /mnt/out (main.db)
-#  - small memory, process and cpu limits, seccomp on
 CHROOT_BASE=arch
 NETWORK=no
-SHARE=read,read+write
-SHAREDIR_HOST=/srv/daemon/arch-hardened-sqlite/in,/srv/daemon/arch-hardened-sqlite/out
-SHAREDIR_GUEST=/mnt/in,/mnt/out
+ENCRYPTION=yes
+ENCRYPTION_SIZE=2gb
+SHARE=read
+SHAREDIR_HOST=/srv/daemon/arch-hardened-sqlite/in
+SHAREDIR_GUEST=/mnt/in
 MEMLIMIT=128mb
 PIDLIMIT=16
 CPULIMIT=1
 
 first_run() {
     install_packages sqlite
-    mkdir -p /srv/daemon/arch-hardened-sqlite/in /srv/daemon/arch-hardened-sqlite/out
-    chown 1000:1000 /srv/daemon/arch-hardened-sqlite/in /srv/daemon/arch-hardened-sqlite/out
 }
 
 running() {
-    guest /usr/bin/sqlite3 -safe /mnt/out/main.db
+    guest /usr/bin/sqlite3 -safe /home/app/main.db
 }
