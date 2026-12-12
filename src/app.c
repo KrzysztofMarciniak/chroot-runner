@@ -1,4 +1,4 @@
-#include "daemon.h"
+#include "cr.h"
 #include <signal.h>
 #include <sys/prctl.h>
 
@@ -42,7 +42,7 @@ static int bootstrap(const struct cfg *c)
             };
             if (run(curl)) {
                 unlink(tmp);
-                fprintf(stderr, "daemon: download failed\n");
+                fprintf(stderr, "cr: download failed\n");
                 goto fail;
             }
             if (rename(tmp, archive)) die("rename");
@@ -51,7 +51,7 @@ static int bootstrap(const struct cfg *c)
 
     char *verify[] = {"tar", "-tf", archive, NULL};
     if (run_quiet(verify)) {
-        fprintf(stderr, "daemon: invalid archive: %s\n", archive);
+        fprintf(stderr, "cr: invalid archive: %s\n", archive);
         goto fail;
     }
 
@@ -72,12 +72,12 @@ static int bootstrap(const struct cfg *c)
     extract[n] = NULL;
 
     if (run(extract)) {
-        fprintf(stderr, "daemon: extraction failed\n");
+        fprintf(stderr, "cr: extraction failed\n");
         goto fail;
     }
 
 done:
-    guest_path(mark, sizeof(mark), ".daemon-extracted");
+    guest_path(mark, sizeof(mark), ".cr-extracted");
     close(open(mark, O_CREAT | O_WRONLY, 0644));
     return 0;
 
@@ -93,8 +93,8 @@ int install_app(void)
     struct cfg c;
     int rc = 1, ns = 0, fresh = 0, wipe = 0, status;
 
-    guest_path(marker, sizeof(marker), ".daemon-installed");
-    guest_path(extracted, sizeof(extracted), ".daemon-extracted");
+    guest_path(marker, sizeof(marker), ".cr-installed");
+    guest_path(extracted, sizeof(extracted), ".cr-extracted");
     guest_path(etc, sizeof(etc), "etc");
 
     if (cfg_load(&c)) return 1;
@@ -110,14 +110,14 @@ int install_app(void)
     }
 
     if (access(marker, F_OK) == 0) {
-        printf("daemon: already installed\n");
+        printf("cr: already installed\n");
         rc = 0;
         goto out;
     }
 
     if (access(extracted, F_OK) && access(etc, F_OK)) {
         if (!c.enc && access(root, F_OK) == 0) {
-            fprintf(stderr, "daemon: incomplete rootfs; remove it first\n");
+            fprintf(stderr, "cr: incomplete rootfs; remove it first\n");
             goto out;
         }
         if (bootstrap(&c)) { wipe = c.enc; goto out; }
@@ -140,14 +140,14 @@ int install_app(void)
     unmount_guest();
 
     if (status) {
-        fprintf(stderr, "daemon: install failed; look around with: "
-                "daemon enter %s\n", appname);
+        fprintf(stderr, "cr: install failed; look around with: "
+                "cr enter %s\n", appname);
         rc = status;
         goto out;
     }
 
     int fd = open(marker, O_CREAT | O_WRONLY, 0644);
-    if (fd < 0) { perror("daemon: marker"); goto out; }
+    if (fd < 0) { perror("cr: marker"); goto out; }
     close(fd);
     rc = 0;
 
@@ -170,7 +170,7 @@ int enter_app(void)
     guest_path(bash, sizeof(bash), "bin/bash");
     if (cfg_load(&c)) return 1;
     if (!c.enc && access(etc, F_OK)) {
-        fprintf(stderr, "daemon: no chroot yet; run: daemon install %s\n",
+        fprintf(stderr, "cr: no chroot yet; run: cr install %s\n",
                 appname);
         return 1;
     }
@@ -182,7 +182,7 @@ int enter_app(void)
     if (enter_ns(1, 0)) goto out;
     if (c.enc && crypt_mount()) goto out;
     if (access(etc, F_OK)) {
-        fprintf(stderr, "daemon: no chroot yet; run: daemon install %s\n",
+        fprintf(stderr, "cr: no chroot yet; run: cr install %s\n",
                 appname);
         goto out;
     }
@@ -218,7 +218,7 @@ static void app_init(const struct cfg *c)
     /* X11 cookies are bound to the host name: keep it when X11 is on */
     if (!c->x11) (void)!sethostname(appname, strlen(appname));
     prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    setenv("DAEMON_SECCOMP", c->seccomp ? "1" : "0", 1);
+    setenv("CR_SECCOMP", c->seccomp ? "1" : "0", 1);
 
     if (mount_guest(c)) {
         unmount_guest();
@@ -234,7 +234,7 @@ static void app_init(const struct cfg *c)
     }
 
     int status = lifecycle("running");
-    lifecycle("daemon_exit");
+    lifecycle("cr_exit");
 
     unmount_guest();
     _exit(status);
@@ -247,7 +247,7 @@ static void app_init(const struct cfg *c)
 static int run_inner(struct cfg *c)
 {
     char marker[PATH_MAX];
-    guest_path(marker, sizeof(marker), ".daemon-installed");
+    guest_path(marker, sizeof(marker), ".cr-installed");
 
     if (c->x11 == X11_ISOLATED && xiso_start(c)) return 1;
     if (enter_ns(c->net, 1) || (c->enc && crypt_mount())) {
@@ -255,7 +255,7 @@ static int run_inner(struct cfg *c)
         return 1;
     }
     if (c->enc && access(marker, F_OK)) {
-        fprintf(stderr, "daemon: app not installed\n");
+        fprintf(stderr, "cr: app not installed\n");
         xiso_stop();
         return 1;
     }
@@ -296,12 +296,12 @@ int run_app(void)
 {
     char marker[PATH_MAX];
     struct cfg c;
-    guest_path(marker, sizeof(marker), ".daemon-installed");
+    guest_path(marker, sizeof(marker), ".cr-installed");
 
     if (cfg_load(&c)) return 1;
     if (!c.enc) {
         if (access(marker, F_OK)) {
-            fprintf(stderr, "daemon: app not installed\n");
+            fprintf(stderr, "cr: app not installed\n");
             return 1;
         }
         return run_inner(&c);
@@ -337,7 +337,7 @@ static int is_wrapper(const char *path)
     return strstr(buf, WRAP_MARK) != NULL;
 }
 
-/* WRAPDIR/APP: typing "firefox" runs "daemon run firefox" */
+/* WRAPDIR/APP: typing "firefox" runs "cr run firefox" */
 int bin_app(void)
 {
     char p[PATH_MAX];
@@ -345,7 +345,7 @@ int bin_app(void)
     snprintf(p, sizeof(p), "%s/%s", WRAPDIR, appname);
 
     if (access(p, F_OK) == 0 && !is_wrapper(p)) {
-        fprintf(stderr, "daemon: %s exists and is not ours\n", p);
+        fprintf(stderr, "cr: %s exists and is not ours\n", p);
         return 1;
     }
     FILE *fp = fopen(p, "w");
@@ -353,14 +353,14 @@ int bin_app(void)
     fprintf(fp,
         "#!/bin/sh\n" WRAP_MARK "\n"
         "if [ \"$(id -u)\" -eq 0 ]; then\n"
-        "    exec " DAEMON_BIN " run %s\n"
+        "    exec " CR_BIN " run %s\n"
         "fi\n"
         "exec sudo env DISPLAY=\"$DISPLAY\" "
         "XAUTHORITY=\"${XAUTHORITY:-$HOME/.Xauthority}\" "
-        DAEMON_BIN " run %s\n", appname, appname);
+        CR_BIN " run %s\n", appname, appname);
     fclose(fp);
     chmod(p, 0755);
-    printf("daemon: command created: %s\n", p);
+    printf("cr: command created: %s\n", p);
     return 0;
 }
 
@@ -370,7 +370,7 @@ int remove_app(void)
     char *args[] = {"rm", "-rf", "--", root, NULL};
 
     if (crypt_is_open()) {
-        fprintf(stderr, "daemon: %s: encrypted volume is open "
+        fprintf(stderr, "cr: %s: encrypted volume is open "
                 "(running?)\n", appname);
         return 1;
     }
@@ -386,7 +386,7 @@ int share_app(void)
     struct cfg c;
     if (cfg_load(&c)) return 1;
     if (!c.nshare) {
-        fprintf(stderr, "daemon: %s has SHARE=no\n", appname);
+        fprintf(stderr, "cr: %s has SHARE=no\n", appname);
         return 1;
     }
     for (int i = 0; i < c.nshare; i++) {
@@ -396,7 +396,7 @@ int share_app(void)
     return 0;
 }
 
-/* daemon send APP CMD...: write a command line into the app's fifo */
+/* cr send APP CMD...: write a command line into the app's fifo */
 int send_app(const char *cmd)
 {
     char p[PATH_MAX], line[4200];
@@ -405,9 +405,9 @@ int send_app(const char *cmd)
     int fd = open(p, O_WRONLY | O_NONBLOCK);
     if (fd < 0) {
         if (errno == ENOENT)
-            fprintf(stderr, "daemon: %s is not running with FIFO=yes\n", appname);
+            fprintf(stderr, "cr: %s is not running with FIFO=yes\n", appname);
         else if (errno == ENXIO)
-            fprintf(stderr, "daemon: nothing in %s is reading the fifo "
+            fprintf(stderr, "cr: nothing in %s is reading the fifo "
                     "(use guest_shell in running())\n", appname);
         else
             perror(p);
@@ -428,14 +428,14 @@ int add_app(const char *src)
     const char *dir, *ext;
     char name[NAME_MAX + 1], dst[PATH_MAX];
 
-    if (n > 7 && !strcmp(base + n - 7, ".daemon")) {
+    if (n > 3 && !strcmp(base + n - 3, ".cr")) {
         dir = APPS;
-        ext = ".daemon";
+        ext = ".cr";
     } else if (n > strlen(BASE_EXT) && !strcmp(base + n - strlen(BASE_EXT), BASE_EXT)) {
         dir = BASEDIR;
         ext = BASE_EXT;
     } else {
-        fprintf(stderr, "daemon: expected APP.daemon or NAME" BASE_EXT "\n");
+        fprintf(stderr, "cr: expected APP.cr or NAME" BASE_EXT "\n");
         return 1;
     }
     el = strlen(ext);
@@ -443,13 +443,13 @@ int add_app(const char *src)
     memcpy(name, base, n - el);
     name[n - el] = 0;
     if (!valid(name)) {
-        fprintf(stderr, "daemon: invalid name\n");
+        fprintf(stderr, "cr: invalid name\n");
         return 1;
     }
     if (mkdir_p(dir)) die(dir);
 
     snprintf(dst, sizeof(dst), "%s/%s%s", dir, name, ext);
     if (copy_file(src, dst, 0644, 0)) die(src);
-    printf("daemon: added %s\n", name);
+    printf("cr: added %s\n", name);
     return 0;
 }

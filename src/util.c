@@ -1,4 +1,4 @@
-#include "daemon.h"
+#include "cr.h"
 
 char root[PATH_MAX];
 char config[PATH_MAX];
@@ -8,7 +8,7 @@ char basefile[PATH_MAX];
 
 void die(const char *s)
 {
-    fprintf(stderr, "daemon: %s: %s\n", s, strerror(errno));
+    fprintf(stderr, "cr: %s: %s\n", s, strerror(errno));
     exit(1);
 }
 
@@ -61,12 +61,12 @@ int valid(const char *s)
 void paths(const char *app)
 {
     if (!valid(app) || strlen(app) > NAME_MAX) {
-        fprintf(stderr, "daemon: invalid application name\n");
+        fprintf(stderr, "cr: invalid application name\n");
         exit(1);
     }
     snprintf(appname, sizeof(appname), "%s", app);
     snprintf(root, sizeof(root), "%s/%s", ROOTS, app);
-    snprintf(config, sizeof(config), "%s/%s.daemon", APPS, app);
+    snprintf(config, sizeof(config), "%s/%s.cr", APPS, app);
 }
 
 int mkdir_p(const char *path)
@@ -88,7 +88,7 @@ int mkdir_p(const char *path)
 void guest_path(char *out, size_t size, const char *name)
 {
     if (snprintf(out, size, "%s/%s", root, name) >= (int)size) {
-        fprintf(stderr, "daemon: path too long\n");
+        fprintf(stderr, "cr: path too long\n");
         exit(1);
     }
 }

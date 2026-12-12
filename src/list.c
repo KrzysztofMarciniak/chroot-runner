@@ -1,4 +1,4 @@
-#include "daemon.h"
+#include "cr.h"
 #include <dirent.h>
 
 #define MAXLIST 256
@@ -72,7 +72,7 @@ static void app_base(const char *name, char *out, size_t size)
 {
     char cmd[PBUF + 64];
     snprintf(cmd, sizeof(cmd),
-             ". '%s/%.255s.daemon' >/dev/null 2>&1; echo \"${CHROOT_BASE:-arch}\"",
+             ". '%s/%.255s.cr' >/dev/null 2>&1; echo \"${CHROOT_BASE:-arch}\"",
              APPS, name);
     out[0] = 0;
     FILE *fp = popen(cmd, "r");
@@ -98,7 +98,7 @@ static void list_bases(void)
 
 static void list_apps(void)
 {
-    int n = collect(APPS, ".daemon");
+    int n = collect(APPS, ".cr");
     int w = width(n, 4);
 
     head("APPS", APPS);
@@ -110,7 +110,7 @@ static void list_apps(void)
         char p[PBUF], base[64], cmdp[PBUF];
         int inst, enc;
 
-        snprintf(p, sizeof(p), "%s/%.255s/.daemon-installed", ROOTS, names[i]);
+        snprintf(p, sizeof(p), "%s/%.255s/.cr-installed", ROOTS, names[i]);
         inst = access(p, F_OK) == 0;
         snprintf(p, sizeof(p), "%s/%.255s.luks", IMGDIR, names[i]);
         enc = access(p, F_OK) == 0;
@@ -122,7 +122,7 @@ static void list_apps(void)
         printf("  %-*s  ", w, names[i]);
         if (enc) state("encrypted", 1, 13);
         else state(inst ? "installed" : "not installed", inst, 13);
-        printf("  %-8s  %-*s  %s/%s.daemon\n", base,
+        printf("  %-8s  %-*s  %s/%s.cr\n", base,
                (int)(sizeof(WRAPDIR) + w), cmdp, APPS, names[i]);
     }
     printf("\n");
@@ -141,11 +141,11 @@ static void list_chroots(void)
         char p[PBUF];
         int inst, orphan, enc;
 
-        snprintf(p, sizeof(p), "%s/%.255s/.daemon-installed", ROOTS, names[i]);
+        snprintf(p, sizeof(p), "%s/%.255s/.cr-installed", ROOTS, names[i]);
         inst = access(p, F_OK) == 0;
         snprintf(p, sizeof(p), "%s/%.255s.luks", IMGDIR, names[i]);
         enc = access(p, F_OK) == 0;
-        snprintf(p, sizeof(p), "%s/%.255s.daemon", APPS, names[i]);
+        snprintf(p, sizeof(p), "%s/%.255s.cr", APPS, names[i]);
         orphan = access(p, F_OK) != 0;
 
         printf("  %-*s  ", w, names[i]);
@@ -171,7 +171,7 @@ int list_cmd(const char *what)
     } else if (!strcmp(what, "chroots")) {
         list_chroots();
     } else {
-        fprintf(stderr, "daemon: list [bases|apps|chroots]\n");
+        fprintf(stderr, "cr: list [bases|apps|chroots]\n");
         return 1;
     }
     return 0;

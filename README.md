@@ -1,4 +1,4 @@
-# daemon
+# cr (chroot runner)
 
 A small chroot application runner. Each app lives in its own rootfs (Arch,
 Gentoo, or your own files) and is described by a short shell script. The app
@@ -7,44 +7,44 @@ only sees its own rootfs and the share points you give it, not the host.
 ## Build and install
 
     make
-    sudo make install      # binary   -> /usr/local/sbin/daemon
-                           # commands -> /usr/local/bin/daemon/ (put on PATH by
-                           #             /etc/profile.d/daemon.sh; log in again)
-                           # apps     -> /etc/daemon/apps/
-                           # bases    -> /etc/daemon/chrootbase/
-                           # rootfs   -> /var/lib/daemon/rootfs/APP
-                           # shares   -> /srv/daemon/APP
+    sudo make install      # binary   -> /usr/local/sbin/cr
+                           # commands -> /usr/local/bin/cr/ (put on PATH by
+                           #             /etc/profile.d/cr.sh; log in again)
+                           # apps     -> /etc/cr/apps/
+                           # bases    -> /etc/cr/chrootbase/
+                           # rootfs   -> /var/lib/cr/rootfs/APP
+                           # shares   -> /srv/cr/APP
 
 Needs: a C compiler, `curl`, `tar` (with zstd/xz for the archives you use),
 root privileges. Cgroup limits need cgroup v2.
 
 Source layout (`src/`): `main.c` (commands), `app.c` (install, run, remove,
 list, add, bin, share), `mount.c` (namespaces, mounts, dns, shares),
-`isolate.c` (cgroups, seccomp, the app process), `config.c` (reads APP.daemon
+`isolate.c` (cgroups, seccomp, the app process), `config.c` (reads APP.cr
 and the base), `guest.c` (shell lifecycle), `util.c` (helpers). No heap
 allocation: everything is on the stack or in fixed buffers.
 
 ## Usage
 
-    daemon list [bases|apps|chroots]
+    cr list [bases|apps|chroots]
                                 show bases, apps and chroots with their locations
-    daemon help                 short usage
-    daemon add FILE             copy FILE.daemon to /etc/daemon/apps/ or
-                                FILE.chroot_daemon to /etc/daemon/chrootbase/
-    daemon install APP          create the rootfs from the app's base, run
+    cr help                 short usage
+    cr add FILE             copy FILE.cr to /etc/cr/apps/ or
+                                FILE.chroot_cr to /etc/cr/chrootbase/
+    cr install APP          create the rootfs from the app's base, run
                                 base_setup and first_run
-    daemon run APP              run the app
-    daemon bin APP              create the command /usr/local/bin/daemon/APP
-    daemon send APP CMD...      run CMD inside a running app (needs FIFO=yes)
-    daemon enter APP            root shell in the chroot, mounted, with network
+    cr run APP              run the app
+    cr bin APP              create the command /usr/local/bin/cr/APP
+    cr send APP CMD...      run CMD inside a running app (needs FIFO=yes)
+    cr enter APP            root shell in the chroot, mounted, with network
                                 (to inspect or fix an install)
-    daemon share APP            print the host dirs of the app's share points
-    daemon encrypt-key APP      set or change the passphrase (ENCRYPTION=yes)
-    daemon remove APP           delete the app's rootfs and its command
+    cr share APP            print the host dirs of the app's share points
+    cr encrypt-key APP      set or change the passphrase (ENCRYPTION=yes)
+    cr remove APP           delete the app's rootfs and its command
 
 ## App config
 
-A config is a shell script named `APP.daemon`: settings are variables, the
+A config is a shell script named `APP.cr`: settings are variables, the
 lifecycle is functions.
 
     CHROOT_BASE=arch     # arch (default) | gentoo | minimal | your own base
@@ -53,7 +53,7 @@ lifecycle is functions.
     X11=no               # no (default) | yes | isolated
     X11_SIZE=1280x800    # window size of the isolated X server
     SHARE=read+write     # read | write | read+write | no (default no)
-    SHAREDIR_HOST=/srv/daemon/a,/home/you/b     # optional, comma separated
+    SHAREDIR_HOST=/srv/cr/a,/home/you/b     # optional, comma separated
     SHAREDIR_GUEST=/mnt/a,/mnt/b                # optional, comma separated
     MEMLIMIT=512mb       # default 512mb; k, mb, gb; max = unlimited
     PIDLIMIT=512         # default 512 processes; 0 = unlimited
@@ -62,7 +62,7 @@ lifecycle is functions.
     ENCRYPTION=yes       # yes | no (default): rootfs in a LUKS2 image
     ENCRYPTION_KEY=/path # optional keyfile (created if missing); default: ask
     ENCRYPTION_SIZE=8gb  # image size, sparse (default 8gb)
-    FIFO=no              # yes: command fifo for "daemon send", see below
+    FIFO=no              # yes: command fifo for "cr send", see below
 
     first_run() {       # once, at install (network always on, no limits)
         install_packages firefox
@@ -74,7 +74,7 @@ lifecycle is functions.
         guest /usr/bin/firefox
     }
 
-    daemon_exit() { :; } # optional, after every run
+    cr_exit() { :; } # optional, after every run
 
 Helpers available in the config:
 
@@ -82,8 +82,8 @@ Helpers available in the config:
     update_packages           update everything in the rootfs
     guest CMD...              run CMD as the unprivileged user `app`
     guest_shell               a shell as `app` (with FIFO=yes it also runs
-                              commands sent with `daemon send`)
-    fetch URL                 download into /var/cache/daemon, prints the path
+                              commands sent with `cr send`)
+    fetch URL                 download into /var/cache/cr, prints the path
     fetch_extract URL DIR [N] download and unpack into DIR of the rootfs,
                               dropping N leading path parts
     $ROOTFS                   path of the app's rootfs on the host
@@ -94,7 +94,7 @@ on Gentoo. Examples are in `apps/`.
 ## Chroot bases
 
 A base decides where the rootfs comes from and how packages are installed.
-Bases live in `/etc/daemon/chrootbase/NAME.chroot_daemon` (sources in
+Bases live in `/etc/cr/chrootbase/NAME.chroot_cr` (sources in
 `chrootbase/`) and are selected with `CHROOT_BASE=NAME`.
 
     arch      Arch Linux bootstrap, pacman
@@ -102,7 +102,7 @@ Bases live in `/etc/daemon/chrootbase/NAME.chroot_daemon` (sources in
     minimal   bare: one static busybox, directories, users. No package
               manager, no libc. Apps fetch their own tools (see apps/)
 
-Add your own with `daemon add mybase.chroot_daemon`. A base file is a shell
+Add your own with `cr add mybase.chroot_cr`. A base file is a shell
 script:
 
     BASE_URL=https://example.org/rootfs.tar.xz   # or define base_url() { echo URL; }
@@ -125,7 +125,7 @@ rootfs has no shadow tools.
 
 `CHROOT_LOCAL` in the app config wins over `BASE_LOCAL` in the base, which
 wins over the download. It works with every base, so a local Arch or Gentoo
-tarball is fine. Downloads are cached in `/var/cache/daemon`; delete the
+tarball is fine. Downloads are cached in `/var/cache/cr`; delete the
 file there to fetch a newer one.
 
 ## X11
@@ -139,21 +139,21 @@ read your clipboard, and your display's socket is not in the chroot. It needs
 Xephyr on the host (`xorg-server-xephyr` on Arch, `xserver-xephyr` on Debian)
 and a running X session. Copy and paste between the app and your desktop does
 not work. Each run uses a fresh cookie; Xephyr's output goes to
-`/run/daemon/APP.xlog`.
+`/run/cr/APP.xlog`.
 
 ## Command fifo
 
 With `FIFO=yes` the app gets a fifo, `/run/cmd.fifo` inside and
-`/run/daemon/APP.fifo` on the host. `guest_shell` starts a background shell in
+`/run/cr/APP.fifo` on the host. `guest_shell` starts a background shell in
 the app that runs every line written to it, next to the normal interactive
-shell. Output appears in the terminal of `daemon run`.
+shell. Output appears in the terminal of `cr run`.
 
-    daemon run minimal-c-compiler                   # terminal 1
-    daemon send minimal-c-compiler cc -o hello hello.c    # terminal 2
-    daemon send minimal-c-compiler ./hello
-    daemon send minimal-c-compiler exit             # ends the background shell
+    cr run minimal-c-compiler                   # terminal 1
+    cr send minimal-c-compiler cc -o hello hello.c    # terminal 2
+    cr send minimal-c-compiler ./hello
+    cr send minimal-c-compiler exit             # ends the background shell
 
-`daemon send` fails with a message when the app is not running, or when
+`cr send` fails with a message when the app is not running, or when
 nothing reads the fifo. The fifo is owned by uid 1000, so a host user with
 that uid can also write to it; the app itself can read it. The fifo is
 removed when the app exits.
@@ -163,7 +163,7 @@ removed when the app exits.
 Apps cannot see your files. To pass files in or out, share directories:
 
     SHARE=read+write
-    SHAREDIR_HOST=/srv/daemon/firefox,/home/you/docs
+    SHAREDIR_HOST=/srv/cr/firefox,/home/you/docs
     SHAREDIR_GUEST=/mnt/out,/mnt/docs
 
 Each host dir is mounted at its guest path (`nosuid,nodev`). `SHARE` is one
@@ -175,21 +175,21 @@ mode for all shares, or one per share (`SHARE=read+write,read`).
                  Enforced for the default dir only; for your own dirs
                  you set the permissions
 
-With only `SHARE` set, one default share is used: host `/srv/daemon/APP`
+With only `SHARE` set, one default share is used: host `/srv/cr/APP`
 (created for you) at `/home/app/share`. Host dirs of your own must exist;
 the guest user is uid 1000, so it needs permission on them for writing.
 
-    cp report.pdf "$(daemon share firefox)"/       # host -> app
-    ls "$(daemon share firefox)"                   # app -> host
+    cp report.pdf "$(cr share firefox)"/       # host -> app
+    ls "$(cr share firefox)"                   # app -> host
 
 ## Use cases
 
 **Untrusted browser.** Browse risky sites in a separate rootfs that has no
 access to your home directory, ssh keys or browser profile.
 
-    daemon add firefox.daemon
-    daemon install firefox
-    daemon bin firefox
+    cr add firefox.cr
+    cr install firefox
+    cr bin firefox
     firefox
 
 **Offline tool for sensitive files.** Convert or edit a file with a program
@@ -211,7 +211,7 @@ viewer change or delete them.
 **A toolchain without a distro.** `minimal-go` is a rootfs of about 250 MB
 with Go and busybox and nothing else: no package manager, no libc, no
 network. Build in `/home/app/share`, copy the result out of
-`/srv/daemon/minimal-go`.
+`/srv/cr/minimal-go`.
 
 **Your own rootfs.** Run a rootfs you built (debootstrap, buildroot, an
 exported container) without Arch or Gentoo.
@@ -224,7 +224,7 @@ exported container) without Arch or Gentoo.
 or needs old libraries gets its own base, and the rest stays on Arch.
 
 **Try software without polluting the host.** Install it in its own rootfs,
-delete it with `daemon remove APP`.
+delete it with `cr remove APP`.
 
 **Same app, separate identities.** Copy a config under another name for a
 second rootfs, for example `firefox-work` and `firefox-personal`.
@@ -255,13 +255,13 @@ bugs apply. Not provided: GPU, audio, D-Bus.
 
 ## Troubleshooting
 
-**`'/dev/null' is not a character device`** (portage, or daemon itself): the
+**`'/dev/null' is not a character device`** (portage, or cr itself): the
 host's `/dev/null` was replaced by a regular file, usually by gpg running in
 a chroot that had the host `/dev` bind-mounted (older versions did that).
-daemon now works around it with a fresh node and prints a warning; fix the
+cr now works around it with a fresh node and prints a warning; fix the
 host with `rm /dev/null; mknod -m 666 /dev/null c 1 3`.
 
-**Install failed halfway:** `daemon enter APP` opens a root shell in the
+**Install failed halfway:** `cr enter APP` opens a root shell in the
 chroot with the same mounts and network, to look around or finish by hand.
 
 ## License
@@ -271,10 +271,10 @@ See LICENSE.
 ## Encryption at rest
 
 With `ENCRYPTION=yes` the app's rootfs lives in a LUKS2 image,
-`/var/lib/daemon/images/APP.luks`. `daemon install` creates it and asks for a
-passphrase; `daemon run` and `daemon enter` ask for it again. The decrypted
+`/var/lib/cr/images/APP.luks`. `cr install` creates it and asks for a
+passphrase; `cr run` and `cr enter` ask for it again. The decrypted
 tree is mounted only inside the app's private mount namespace and is closed
-when the command ends. `daemon encrypt-key APP` changes the passphrase (with
+when the command ends. `cr encrypt-key APP` changes the passphrase (with
 `ENCRYPTION_KEY` set it adds a passphrase next to the keyfile). Needs
 `cryptsetup` and `mkfs.ext4` on the host. Shares (`SHAREDIR_HOST`) are not
 encrypted. Lose the passphrase or keyfile and the data is gone.

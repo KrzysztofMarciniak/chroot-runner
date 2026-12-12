@@ -1,11 +1,11 @@
-#include "daemon.h"
+#include "cr.h"
 
 static int usage(int err)
 {
     fprintf(err ? stderr : stdout,
-        "usage: daemon COMMAND [ARG]\n\n"
+        "usage: cr COMMAND [ARG]\n\n"
         "  list [bases|apps|chroots]  show bases, apps and chroots with locations\n"
-        "  add FILE                   add FILE.daemon (app) or FILE.chroot_daemon (base)\n"
+        "  add FILE                   add FILE.cr (app) or FILE.chroot_cr (base)\n"
         "  install APP                create the chroot and run first_run\n"
         "  run APP                    run the app\n"
         "  bin APP                    create the command " WRAPDIR "/APP\n"
@@ -40,13 +40,13 @@ int main(int argc, char **argv)
     if (argc >= 4 && !strcmp(argv[1], "send")) {
         char cmd[4096] = "";
         if (getuid() != 0) {
-            fprintf(stderr, "daemon: root privileges required\n");
+            fprintf(stderr, "cr: root privileges required\n");
             return 1;
         }
         paths(argv[2]);
         for (int i = 3; i < argc; i++) {
             if (strlen(cmd) + strlen(argv[i]) + 2 >= sizeof(cmd)) {
-                fprintf(stderr, "daemon: command too long\n");
+                fprintf(stderr, "cr: command too long\n");
                 return 1;
             }
             if (i > 3) strcat(cmd, " ");
@@ -58,7 +58,7 @@ int main(int argc, char **argv)
     if (argc != 3) return usage(1);
 
     if (getuid() != 0) {
-        fprintf(stderr, "daemon: root privileges required\n");
+        fprintf(stderr, "cr: root privileges required\n");
         return 1;
     }
 
@@ -67,7 +67,7 @@ int main(int argc, char **argv)
     paths(argv[2]);
 
     if (access(config, R_OK)) {
-        fprintf(stderr, "daemon: missing config: %s\n", config);
+        fprintf(stderr, "cr: missing config: %s\n", config);
         return 1;
     }
 
@@ -79,6 +79,6 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "share"))   return share_app();
     if (!strcmp(argv[1], "encrypt-key")) return encrypt_key_app();
 
-    fprintf(stderr, "daemon: unknown command\n");
+    fprintf(stderr, "cr: unknown command\n");
     return 1;
 }

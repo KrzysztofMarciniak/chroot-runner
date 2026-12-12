@@ -1,4 +1,4 @@
-#include "daemon.h"
+#include "cr.h"
 #include <signal.h>
 #include <time.h>
 
@@ -66,14 +66,14 @@ int xiso_start(struct cfg *c)
     int n;
 
     if (!getenv("DISPLAY")) {
-        fprintf(stderr, "daemon: X11=isolated needs a running X session "
+        fprintf(stderr, "cr: X11=isolated needs a running X session "
                 "(DISPLAY is not set)\n");
         return 1;
     }
     for (n = 90; n < 190 && !display_free(n); n++)
         ;
     if (n >= 190) {
-        fprintf(stderr, "daemon: no free X display number\n");
+        fprintf(stderr, "cr: no free X display number\n");
         return 1;
     }
     c->xdisplay = n;
@@ -107,15 +107,15 @@ int xiso_start(struct cfg *c)
         if (waitpid(xpid, &status, WNOHANG) == xpid) {
             xpid = 0;
             fprintf(stderr, WIFEXITED(status) && WEXITSTATUS(status) == 127
-                    ? "daemon: Xephyr not found (Arch: xorg-server-xephyr, "
+                    ? "cr: Xephyr not found (Arch: xorg-server-xephyr, "
                       "Debian: xserver-xephyr)\n"
-                    : "daemon: Xephyr failed; see %s\n", xlog);
+                    : "cr: Xephyr failed; see %s\n", xlog);
             unlink(auth);
             return 1;
         }
         nanosleep(&(struct timespec){0, 50 * 1000 * 1000}, NULL);
     }
-    fprintf(stderr, "daemon: Xephyr did not start; see %s\n", xlog);
+    fprintf(stderr, "cr: Xephyr did not start; see %s\n", xlog);
     xiso_stop();
     return 1;
 }

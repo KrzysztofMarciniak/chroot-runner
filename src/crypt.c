@@ -1,10 +1,10 @@
-#include "daemon.h"
+#include "cr.h"
 #include <dirent.h>
 #include <signal.h>
 #include <ctype.h>
 
 /* ENCRYPTION=yes: the app's rootfs lives in a LUKS2 image file,
-   IMGDIR/APP.luks, opened as /dev/mapper/daemon-APP and mounted on the
+   IMGDIR/APP.luks, opened as /dev/mapper/cr-APP and mounted on the
    rootfs path inside the private mount namespace only: the host never sees
    the plaintext tree, and everything is closed again when the command ends.
    cryptsetup asks for the passphrase itself, unless ENCRYPTION_KEY names a
@@ -17,12 +17,12 @@ static void img_path(char *out, size_t n)
 
 static void map_name(char *out, size_t n)
 {
-    snprintf(out, n, "daemon-%.255s", appname);
+    snprintf(out, n, "cr-%.255s", appname);
 }
 
 static void map_path(char *out, size_t n)
 {
-    snprintf(out, n, "/dev/mapper/daemon-%.255s", appname);
+    snprintf(out, n, "/dev/mapper/cr-%.255s", appname);
 }
 
 int crypt_is_open(void)
@@ -46,7 +46,7 @@ static int make_keyfile(const char *key)
     unsigned char buf[64];
     int in = open("/dev/urandom", O_RDONLY);
     if (in < 0 || read(in, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) {
-        perror("daemon: /dev/urandom");
+        perror("cr: /dev/urandom");
         if (in >= 0) close(in);
         return 1;
     }
@@ -57,7 +57,7 @@ static int make_keyfile(const char *key)
     close(fd);
     memset(buf, 0, sizeof(buf));
     if (bad) { unlink(key); perror(key); return 1; }
-    fprintf(stderr, "daemon: created keyfile %s (back it up!)\n", key);
+    fprintf(stderr, "cr: created keyfile %s (back it up!)\n", key);
     return 0;
 }
 
@@ -86,7 +86,7 @@ static int open_mapper(const struct cfg *c)
 static int mkdirs(void)
 {
     if (mkdir_p(IMGDIR) || mkdir_p(ROOTS) || mkdir_p(root)) {
-        perror("daemon: mkdir");
+        perror("cr: mkdir");
         return 1;
     }
     chmod(IMGDIR, 0700);
@@ -96,8 +96,8 @@ static int mkdirs(void)
 static int busy_check(void)
 {
     if (crypt_is_open()) {
-        fprintf(stderr, "daemon: %s is already open (running, or stale: "
-                "cryptsetup close daemon-%s)\n", appname, appname);
+        fprintf(stderr, "cr: %s is already open (running, or stale: "
+                "cryptsetup close cr-%s)\n", appname, appname);
         return 1;
     }
     return 0;
@@ -109,8 +109,8 @@ int crypt_open(const struct cfg *c)
 
     img_path(img, sizeof(img));
     if (access(img, F_OK)) {
-        fprintf(stderr, "daemon: no encrypted chroot yet; run: "
-                "daemon install %s\n", appname);
+        fprintf(stderr, "cr: no encrypted chroot yet; run: "
+                "cr install %s\n", appname);
         return 1;
     }
     if (busy_check() || mkdirs()) return 1;
@@ -130,8 +130,8 @@ int crypt_prepare(const struct cfg *c, int *fresh)
 
     guest_path(marker, sizeof(marker), "etc");
     if (access(marker, F_OK) == 0) {
-        fprintf(stderr, "daemon: %s is already installed without encryption; "
-                "run: daemon remove %s\n", appname, appname);
+        fprintf(stderr, "cr: %s is already installed without encryption; "
+                "run: cr remove %s\n", appname, appname);
         return 1;
     }
     if (busy_check() || mkdirs()) return 1;
@@ -162,7 +162,7 @@ int crypt_prepare(const struct cfg *c, int *fresh)
     }
     a[n++] = img;
     a[n] = NULL;
-    printf("daemon: new encrypted volume for %s: choose a passphrase\n", appname);
+    printf("cr: new encrypted volume for %s: choose a passphrase\n", appname);
     if (run(a)) { unlink(img); return 1; }
     *fresh = 1;
 
@@ -170,7 +170,7 @@ int crypt_prepare(const struct cfg *c, int *fresh)
 
     map_path(mp, sizeof(mp));
     map_name(name, sizeof(name));
-    char *mk[] = {"mkfs.ext4", "-q", "-L", "daemon", mp, NULL};
+    char *mk[] = {"mkfs.ext4", "-q", "-L", "cr", mp, NULL};
     if (run(mk)) {
         char *cl[] = {"cryptsetup", "close", name, NULL};
         run(cl);
@@ -186,7 +186,7 @@ int crypt_mount(void)
     char mp[PATH_MAX];
     map_path(mp, sizeof(mp));
     if (mount(mp, root, "ext4", 0, NULL)) {
-        fprintf(stderr, "daemon: mount %s: %s\n", mp, strerror(errno));
+        fprintf(stderr, "cr: mount %s: %s\n", mp, strerror(errno));
         return 1;
     }
     return 0;
@@ -239,7 +239,7 @@ static void kill_holders(void)
             }
         }
         if (hit) {
-            fprintf(stderr, "daemon: killing leftover process %d\n", (int)pid);
+            fprintf(stderr, "cr: killing leftover process %d\n", (int)pid);
             kill(pid, SIGKILL);
             killed = 1;
         }
@@ -263,10 +263,10 @@ void crypt_close(void)
     }
     char *df[] = {"cryptsetup", "close", "--deferred", name, NULL};
     if (run_quiet(df))
-        fprintf(stderr, "daemon: warning: could not close %s\n", name);
+        fprintf(stderr, "cr: warning: could not close %s\n", name);
 }
 
-/* daemon encrypt-key APP: set or change the passphrase of the volume */
+/* cr encrypt-key APP: set or change the passphrase of the volume */
 int encrypt_key_app(void)
 {
     struct cfg c;
@@ -274,13 +274,13 @@ int encrypt_key_app(void)
 
     if (cfg_load(&c)) return 1;
     if (!c.enc) {
-        fprintf(stderr, "daemon: %s has no ENCRYPTION=yes\n", appname);
+        fprintf(stderr, "cr: %s has no ENCRYPTION=yes\n", appname);
         return 1;
     }
     img_path(img, sizeof(img));
     if (access(img, F_OK)) {
-        fprintf(stderr, "daemon: no encrypted chroot yet; run: "
-                "daemon install %s\n", appname);
+        fprintf(stderr, "cr: no encrypted chroot yet; run: "
+                "cr install %s\n", appname);
         return 1;
     }
     if (c.enckey[0]) {

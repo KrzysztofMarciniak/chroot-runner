@@ -1,4 +1,4 @@
-#include "daemon.h"
+#include "cr.h"
 #include <sched.h>
 #include <grp.h>
 #include <stddef.h>
@@ -33,12 +33,12 @@ static int wrf(const char *dir, const char *file, const char *val)
 
 int cgroup_enter(const struct cfg *c)
 {
-    char top[] = CG_ROOT "/daemon", line[PATH_MAX], v[64];
+    char top[] = CG_ROOT "/cr", line[PATH_MAX], v[64];
 
     if (!c->memlimit && !c->pidlimit && c->cpulimit <= 0) return 0;
 
     if (access(CG_ROOT "/cgroup.controllers", F_OK)) {
-        fprintf(stderr, "daemon: warning: no cgroup v2; limits not applied\n");
+        fprintf(stderr, "cr: warning: no cgroup v2; limits not applied\n");
         return 1;
     }
 
@@ -69,20 +69,20 @@ int cgroup_enter(const struct cfg *c)
     if (c->memlimit) {
         snprintf(v, sizeof(v), "%llu", c->memlimit);
         if (wrf(cg_leaf, "memory.max", v))
-            fprintf(stderr, "daemon: warning: memory limit not applied\n");
+            fprintf(stderr, "cr: warning: memory limit not applied\n");
         wrf(cg_leaf, "memory.swap.max", "0");
         wrf(cg_leaf, "memory.oom.group", "1");
     }
     if (c->pidlimit) {
         snprintf(v, sizeof(v), "%llu", c->pidlimit);
         if (wrf(cg_leaf, "pids.max", v))
-            fprintf(stderr, "daemon: warning: pid limit not applied\n");
+            fprintf(stderr, "cr: warning: pid limit not applied\n");
     }
     if (c->cpulimit > 0) {
         snprintf(v, sizeof(v), "%llu 100000",
                  (unsigned long long)(c->cpulimit * 100000));
         if (wrf(cg_leaf, "cpu.max", v))
-            fprintf(stderr, "daemon: warning: cpu limit not applied\n");
+            fprintf(stderr, "cr: warning: cpu limit not applied\n");
     }
 
     snprintf(v, sizeof(v), "%d", (int)getpid());
@@ -90,7 +90,7 @@ int cgroup_enter(const struct cfg *c)
     return 0;
 
 fail:
-    fprintf(stderr, "daemon: warning: cgroup setup failed (%s); "
+    fprintf(stderr, "cr: warning: cgroup setup failed (%s); "
             "limits not applied\n", strerror(errno));
     cg_leaf[0] = 0;
     return 1;
@@ -169,7 +169,7 @@ int guest_main(const char *rootfs, char **cmd)
 {
     char term[64], display[64];
     const char *t = getenv("TERM"), *d = getenv("DISPLAY");
-    const char *sc = getenv("DAEMON_SECCOMP");
+    const char *sc = getenv("CR_SECCOMP");
 
     snprintf(term, sizeof(term), "%s", t ? t : "linux");
     snprintf(display, sizeof(display), "%s", d ? d : "");
@@ -177,11 +177,11 @@ int guest_main(const char *rootfs, char **cmd)
     if (unshare(CLONE_NEWNS)) die("unshare");
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) die("make-private");
     if (chdir(rootfs)) die("chdir rootfs");
-    if (mkdir(".daemon-old", 0700) && errno != EEXIST) die("mkdir old root");
-    if (syscall(SYS_pivot_root, ".", ".daemon-old")) die("pivot_root");
+    if (mkdir(".cr-old", 0700) && errno != EEXIST) die("mkdir old root");
+    if (syscall(SYS_pivot_root, ".", ".cr-old")) die("pivot_root");
     if (chdir("/")) die("chdir /");
-    if (umount2("/.daemon-old", MNT_DETACH)) die("umount old root");
-    rmdir("/.daemon-old");
+    if (umount2("/.cr-old", MNT_DETACH)) die("umount old root");
+    rmdir("/.cr-old");
 
     for (int cap = 0; cap < 64; cap++)
         if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) && errno == EINVAL) break;
@@ -191,7 +191,7 @@ int guest_main(const char *rootfs, char **cmd)
         setresuid(GUEST_UID, GUEST_UID, GUEST_UID))
         die("drop privileges");
     if (setuid(0) == 0) {
-        fprintf(stderr, "daemon: privileges not dropped\n");
+        fprintf(stderr, "cr: privileges not dropped\n");
         return 1;
     }
 

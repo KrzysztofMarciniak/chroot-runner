@@ -1,18 +1,18 @@
-#include "daemon.h"
+#include "cr.h"
 
 int lifecycle(const char *fn)
 {
     char *args[] = {
         "/bin/sh", "-c",
         "ROOTFS=$2\n"
-        "DAEMON=$4\n"
+        "CR=$4\n"
         "export ROOTFS\n"
         "init() { :; }\n"
         "first_time() { :; }\n"        /* old name, still called */
         "first_run() { first_time; }\n"
-        "daemon_exit() { :; }\n"
+        "cr_exit() { :; }\n"
         "base_setup() { :; }\n"
-        "base_build() { echo 'daemon: base has no download and no builder;"
+        "base_build() { echo 'cr: base has no download and no builder;"
         " set CHROOT_LOCAL in the app config' >&2; return 1; }\n"
         /* fetch URL: download once into the cache, print the file path */
         "fetch() {\n"
@@ -30,7 +30,7 @@ int lifecycle(const char *fn)
         " mkdir -p \"$ROOTFS$2\"\n"
         " tar -xf \"$f\" -C \"$ROOTFS$2\" ${3:+--strip-components=$3}\n"
         "}\n"
-        "pkg_install() { echo 'daemon: this base has no package manager' >&2;"
+        "pkg_install() { echo 'cr: this base has no package manager' >&2;"
         " return 1; }\n"
         "pkg_update() { pkg_install; }\n"
         /* guest user without useradd, for bases that have no shadow tools */
@@ -48,9 +48,9 @@ int lifecycle(const char *fn)
         "update_packages() { pkg_update; }\n"
         /* run a command in the guest: pivot_root, no caps, no_new_privs, seccomp */
         "guest() {\n"
-        " \"$DAEMON\" _guest \"$ROOTFS\" \"$@\"\n"
+        " \"$CR\" _guest \"$ROOTFS\" \"$@\"\n"
         "}\n"
-        /* a shell; with FIFO=yes commands from "daemon send" run beside it */
+        /* a shell; with FIFO=yes commands from "cr send" run beside it */
         "guest_shell() {\n"
         " if [ \"$FIFO\" = yes ]; then\n"
         "  guest /bin/sh -c 'while :; do while IFS= read -r l; do"
@@ -62,7 +62,7 @@ int lifecycle(const char *fn)
         " init || exit 1\n"
         "fi\n"
         "\"$3\"",
-        "daemon", config, root, (char *)fn, selfexe, basefile, NULL
+        "cr", config, root, (char *)fn, selfexe, basefile, NULL
     };
     return run(args);
 }

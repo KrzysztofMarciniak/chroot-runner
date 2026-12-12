@@ -3,42 +3,42 @@ CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -std=c99
 PREFIX ?= /usr/local
 
-all: daemon
+all: cr
 
 SRC := $(wildcard src/*.c)
 OBJ := $(SRC:src/%.c=build/%.o)
 
-daemon: $(OBJ)
+cr: $(OBJ)
 	$(CC) $(CFLAGS) -o $@ $(OBJ)
 
-build/%.o: src/%.c src/daemon.h
+build/%.o: src/%.c src/cr.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-install: daemon
-	[ ! -f $(DESTDIR)$(PREFIX)/bin/daemon ] || rm -f $(DESTDIR)$(PREFIX)/bin/daemon
-	install -Dm755 daemon $(DESTDIR)$(PREFIX)/sbin/daemon
-	install -d $(DESTDIR)$(PREFIX)/bin/daemon
-	install -Dm644 profile.sh $(DESTDIR)/etc/profile.d/daemon.sh
-	install -d /etc/daemon/apps
-	install -d /var/lib/daemon/rootfs
-	install -d /var/cache/daemon
-	install -d /srv/daemon
-	install -d -m700 /var/lib/daemon/images
-	install -d /etc/daemon/chrootbase
-	install -m644 apps/*.daemon /etc/daemon/apps/
-	install -m644 chrootbase/*.chroot_daemon /etc/daemon/chrootbase/
+install: cr
+	[ ! -f $(DESTDIR)$(PREFIX)/bin/cr ] || rm -f $(DESTDIR)$(PREFIX)/bin/cr
+	install -Dm755 cr $(DESTDIR)$(PREFIX)/sbin/cr
+	install -d $(DESTDIR)$(PREFIX)/bin/cr
+	install -Dm644 profile.sh $(DESTDIR)/etc/profile.d/cr.sh
+	install -d /etc/cr/apps
+	install -d /var/lib/cr/rootfs
+	install -d /var/cache/cr
+	install -d /srv/cr
+	install -d -m700 /var/lib/cr/images
+	install -d /etc/cr/chrootbase
+	install -m644 apps/*.cr /etc/cr/apps/
+	install -m644 chrootbase/*.chroot_cr /etc/cr/chrootbase/
 
 clean:
-	rm -rf daemon build
+	rm -rf cr build
 
 uninstall:
-	rm -f $(DESTDIR)$(PREFIX)/sbin/daemon
-	rm -rf $(DESTDIR)$(PREFIX)/bin/daemon
-	rm -f $(DESTDIR)/etc/profile.d/daemon.sh
-	rm -rf /etc/daemon
-	rm -rf /var/lib/daemon
-	rm -rf /var/cache/daemon
+	rm -f $(DESTDIR)$(PREFIX)/sbin/cr
+	rm -rf $(DESTDIR)$(PREFIX)/bin/cr
+	rm -f $(DESTDIR)/etc/profile.d/cr.sh
+	rm -rf /etc/cr
+	rm -rf /var/lib/cr
+	rm -rf /var/cache/cr
 
 .PHONY: all install clean uninstall
 

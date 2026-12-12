@@ -1,4 +1,4 @@
-#include "daemon.h"
+#include "cr.h"
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <net/if.h>
@@ -18,9 +18,9 @@ int enter_ns(int net, int full)
     if (full) fl |= CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS;
     if (!net) fl |= CLONE_NEWNET;
 
-    if (unshare(fl)) { perror("daemon: unshare"); return 1; }
+    if (unshare(fl)) { perror("cr: unshare"); return 1; }
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) {
-        perror("daemon: make-private");
+        perror("cr: make-private");
         return 1;
     }
     if (net) return 0;
@@ -45,7 +45,7 @@ static int gmount(const char *src, const char *rel, const char *type,
     guest_path(p, sizeof(p), rel);
     mkdir_p(p);
     if (mount(src, p, type, flags, data)) {
-        fprintf(stderr, "daemon: mount %s: %s\n", rel, strerror(errno));
+        fprintf(stderr, "cr: mount %s: %s\n", rel, strerror(errno));
         return -1;
     }
     strcpy(mnts[nmnts++], p);
@@ -71,14 +71,14 @@ static int gdev_node(const char *name, unsigned maj, unsigned min)
         if (fd < 0) return -1;
         close(fd);
         if (mount(host, p, NULL, MS_BIND, NULL)) {
-            fprintf(stderr, "daemon: bind %s: %s\n", host, strerror(errno));
+            fprintf(stderr, "cr: bind %s: %s\n", host, strerror(errno));
             return -1;
         }
         strcpy(mnts[nmnts++], p);
         return 0;
     }
 
-    fprintf(stderr, "daemon: warning: host %s is not the device %u:%u; "
+    fprintf(stderr, "cr: warning: host %s is not the device %u:%u; "
             "using a new node (fix it: rm %s; mknod -m 666 %s c %u %u)\n",
             host, maj, min, host, host, maj, min);
     if (mknod(p, S_IFCHR | 0666, makedev(maj, min))) {
@@ -100,7 +100,7 @@ void fifo_path(char *out, size_t size)
     snprintf(out, size, "%s/%.255s.fifo", FIFODIR, appname);
 }
 
-/* host fifo -> /run/cmd.fifo in the app; "daemon send" writes into it */
+/* host fifo -> /run/cmd.fifo in the app; "cr send" writes into it */
 static int mount_fifo(void)
 {
     char host[PATH_MAX], target[PATH_MAX];
@@ -118,7 +118,7 @@ static int mount_fifo(void)
     if (fd < 0) return 1;
     close(fd);
     if (nmnts >= MAXMNT || mount(host, target, NULL, MS_BIND, NULL)) {
-        perror("daemon: bind fifo");
+        perror("cr: bind fifo");
         return 1;
     }
     strcpy(mnts[nmnts++], target);
@@ -130,7 +130,7 @@ int share_prepare(const struct share *s)
     struct stat st;
     if (stat(s->host, &st)) {
         if (!s->dflt) {
-            fprintf(stderr, "daemon: share dir missing: %s\n", s->host);
+            fprintf(stderr, "cr: share dir missing: %s\n", s->host);
             return 1;
         }
         if (mkdir_p(s->host)) { perror(s->host); return 1; }
@@ -144,7 +144,7 @@ int share_prepare(const struct share *s)
             (void)!chown(s->host, GUEST_UID, GUEST_GID);
         }
     } else if (s->mode == SH_WRITE) {
-        fprintf(stderr, "daemon: note: write-only is only enforced for the "
+        fprintf(stderr, "cr: note: write-only is only enforced for the "
                 "default dir; %s stays readable\n", s->host);
     }
     return 0;
@@ -164,7 +164,7 @@ static int mount_shares(const struct cfg *c)
         unsigned long fl = MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV;
         if (s->mode == SH_READ) fl |= MS_RDONLY;
         if (mount(NULL, target, NULL, fl, NULL)) {
-            perror("daemon: remount share");
+            perror("cr: remount share");
             return 1;
         }
     }
@@ -182,7 +182,7 @@ int mount_guest(const struct cfg *c)
     /* make the rootfs a mount point so the guest's /proc/mounts has a "/"
        (pacman's disk-space check needs it; arch-chroot does the same) */
     if (mount(root, root, NULL, MS_BIND, NULL)) {
-        perror("daemon: bind rootfs");
+        perror("cr: bind rootfs");
         return 1;
     }
     strcpy(mnts[nmnts++], root);
@@ -237,7 +237,7 @@ int mount_guest(const struct cfg *c)
         if (fd < 0) return 1;
         close(fd);
         if (nmnts >= MAXMNT || mount(host, p, NULL, MS_BIND, NULL)) {
-            perror("daemon: bind x socket");
+            perror("cr: bind x socket");
             return 1;
         }
         strcpy(mnts[nmnts++], p);
@@ -247,7 +247,7 @@ int mount_guest(const struct cfg *c)
     guest_path(p, sizeof(p), "dev/null");
     struct stat st;
     if (stat(p, &st) || !S_ISCHR(st.st_mode)) {
-        fprintf(stderr, "daemon: %s is not a character device after mounting\n", p);
+        fprintf(stderr, "cr: %s is not a character device after mounting\n", p);
         return 1;
     }
 
@@ -271,7 +271,7 @@ void setup_dns(int net)
     FILE *fp = fopen(p, "w");
     if (fp) fclose(fp);
     if (net)
-        fprintf(stderr, "daemon: warning: could not copy /etc/resolv.conf\n");
+        fprintf(stderr, "cr: warning: could not copy /etc/resolv.conf\n");
 }
 
 void setup_xauth(const struct cfg *c)
@@ -292,5 +292,5 @@ void setup_xauth(const struct cfg *c)
 
     guest_path(dst, sizeof(dst), "home/app/.Xauthority");
     if (copy_file(src, dst, 0600, 1))
-        fprintf(stderr, "daemon: note: no Xauthority copied (%s)\n", src);
+        fprintf(stderr, "cr: note: no Xauthority copied (%s)\n", src);
 }

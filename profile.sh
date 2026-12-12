@@ -1,5 +1,5 @@
 case ":$PATH:" in
-    *:/usr/local/bin/daemon:*) ;;
-    *) PATH="$PATH:/usr/local/bin/daemon" ;;
+    *:/usr/local/bin/cr:*) ;;
+    *) PATH="$PATH:/usr/local/bin/cr" ;;
 esac
 export PATH

@@ -1,4 +1,4 @@
-#include "daemon.h"
+#include "cr.h"
 
 #define NLINES 16
 
@@ -57,13 +57,13 @@ static int clean_path(char *p, const char *what)
 {
     size_t n = strlen(p);
     if (p[0] != '/' || strstr(p, "..")) {
-        fprintf(stderr, "daemon: %s must be an absolute path without '..': %s\n",
+        fprintf(stderr, "cr: %s must be an absolute path without '..': %s\n",
                 what, p);
         return -1;
     }
     while (n > 1 && p[n - 1] == '/') p[--n] = 0;
     if (!strcmp(p, "/")) {
-        fprintf(stderr, "daemon: %s must not be /\n", what);
+        fprintf(stderr, "cr: %s must not be /\n", what);
         return -1;
     }
     return 0;
@@ -77,18 +77,18 @@ static int load_shares(struct cfg *c, char *smode, char *shost, char *sguest)
     int ng = split(sguest, g, MAXSHARE);
 
     if (nm < 0 || nh < 0 || ng < 0) {
-        fprintf(stderr, "daemon: at most %d shares\n", MAXSHARE);
+        fprintf(stderr, "cr: at most %d shares\n", MAXSHARE);
         return 1;
     }
     if (nm == 0 || (nm == 1 && !strcmp(m[0], "no"))) return 0;
 
     int n = nh ? nh : 1;
     if (nm != 1 && nm != n) {
-        fprintf(stderr, "daemon: SHARE needs 1 or %d values\n", n);
+        fprintf(stderr, "cr: SHARE needs 1 or %d values\n", n);
         return 1;
     }
     if (ng && ng != n) {
-        fprintf(stderr, "daemon: SHAREDIR_GUEST needs %d values\n", n);
+        fprintf(stderr, "cr: SHAREDIR_GUEST needs %d values\n", n);
         return 1;
     }
 
@@ -96,7 +96,7 @@ static int load_shares(struct cfg *c, char *smode, char *shost, char *sguest)
         struct share *s = &c->share[i];
         s->mode = mode_of(m[nm == 1 ? 0 : i]);
         if (s->mode < 0) {
-            fprintf(stderr, "daemon: SHARE must be read, write or read+write\n");
+            fprintf(stderr, "cr: SHARE must be read, write or read+write\n");
             return 1;
         }
         if (nh) {
@@ -146,7 +146,7 @@ int cfg_load(struct cfg *c)
     if (!strcmp(v[1], "yes")) c->x11 = X11_YES;
     else if (!strcmp(v[1], "isolated")) c->x11 = X11_ISOLATED;
     else if (strcmp(v[1], "no") && v[1][0]) {
-        fprintf(stderr, "daemon: X11 must be yes, isolated or no\n");
+        fprintf(stderr, "cr: X11 must be yes, isolated or no\n");
         return 1;
     }
 
@@ -154,7 +154,7 @@ int cfg_load(struct cfg *c)
     char junk;
     if (sscanf(v[12], "%ux%u%c", &xw, &xh, &junk) != 2 ||
         xw < 320 || xh < 240 || xw > 16384 || xh > 16384) {
-        fprintf(stderr, "daemon: bad X11_SIZE (use WIDTHxHEIGHT): %s\n", v[12]);
+        fprintf(stderr, "cr: bad X11_SIZE (use WIDTHxHEIGHT): %s\n", v[12]);
         return 1;
     }
     snprintf(c->xsize, sizeof(c->xsize), "%ux%u", xw, xh);
@@ -163,26 +163,26 @@ int cfg_load(struct cfg *c)
 
     if (!strcmp(v[13], "yes")) c->enc = 1;
     else if (strcmp(v[13], "no")) {
-        fprintf(stderr, "daemon: ENCRYPTION must be yes or no\n");
+        fprintf(stderr, "cr: ENCRYPTION must be yes or no\n");
         return 1;
     }
     if (v[14][0] && clean_path(v[14], "ENCRYPTION_KEY")) return 1;
     snprintf(c->enckey, sizeof(c->enckey), "%s", v[14]);
     if (parse_size(v[15], &c->encsize) || c->encsize < (64ULL << 20)) {
-        fprintf(stderr, "daemon: bad ENCRYPTION_SIZE (min 64mb): %s\n", v[15]);
+        fprintf(stderr, "cr: bad ENCRYPTION_SIZE (min 64mb): %s\n", v[15]);
         return 1;
     }
 
     if (load_shares(c, v[2], v[3], v[4])) return 1;
 
     if (!valid(v[9]) || strlen(v[9]) >= sizeof(c->base)) {
-        fprintf(stderr, "daemon: bad CHROOT_BASE: %s\n", v[9]);
+        fprintf(stderr, "cr: bad CHROOT_BASE: %s\n", v[9]);
         return 1;
     }
     strcpy(c->base, v[9]);
     snprintf(basefile, sizeof(basefile), "%s/%s" BASE_EXT, BASEDIR, c->base);
     if (access(basefile, R_OK)) {
-        fprintf(stderr, "daemon: unknown base %s (missing %s)\n",
+        fprintf(stderr, "cr: unknown base %s (missing %s)\n",
                 c->base, basefile);
         return 1;
     }
@@ -190,18 +190,18 @@ int cfg_load(struct cfg *c)
     snprintf(c->local, sizeof(c->local), "%s", v[10]);
 
     if (parse_size(v[5], &c->memlimit)) {
-        fprintf(stderr, "daemon: bad MEMLIMIT: %s\n", v[5]);
+        fprintf(stderr, "cr: bad MEMLIMIT: %s\n", v[5]);
         return 1;
     }
     char *e;
     c->pidlimit = strtoull(v[6], &e, 10);
     if (e == v[6] || *e) {
-        fprintf(stderr, "daemon: bad PIDLIMIT: %s\n", v[6]);
+        fprintf(stderr, "cr: bad PIDLIMIT: %s\n", v[6]);
         return 1;
     }
     c->cpulimit = strtod(v[7], &e);
     if (e == v[7] || *e || c->cpulimit < 0) {
-        fprintf(stderr, "daemon: bad CPULIMIT: %s\n", v[7]);
+        fprintf(stderr, "cr: bad CPULIMIT: %s\n", v[7]);
         return 1;
     }
     return 0;
@@ -226,7 +226,7 @@ int base_info(struct baseinfo *b)
         if (fgets(v[i], sizeof(v[i]), fp)) chomp(v[i]);
     }
     if (pclose(fp)) {
-        fprintf(stderr, "daemon: cannot read base %s\n", basefile);
+        fprintf(stderr, "cr: cannot read base %s\n", basefile);
         return 1;
     }
 
