@@ -4,11 +4,22 @@
 : "${DEBIAN_SUITE:=trixie}"
 : "${DEBIAN_MIRROR:=http://deb.debian.org/debian}"
 
+# debootstrap can leave /proc (and /dev/pts) mounted in the target when it
+# fails or is interrupted; unmount them so cr can remove the rootfs safely
+unmount_rootfs() {
+    awk -v r="$ROOTFS/" 'index($2, r) == 1 { print $2 }' /proc/mounts |
+        sort -r | while read -r m; do umount -l "$m" 2>/dev/null; done
+    return 0
+}
+
 base_build() {
     command -v debootstrap >/dev/null 2>&1 ||
         { echo "cr: debootstrap is not installed on the host" >&2; return 1; }
     debootstrap --variant=minbase --components=main \
         --include=ca-certificates "$DEBIAN_SUITE" "$ROOTFS" "$DEBIAN_MIRROR"
+    rc=$?
+    unmount_rootfs
+    return $rc
 }
 
 pkg_install() {
