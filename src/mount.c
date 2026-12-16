@@ -15,6 +15,8 @@ static int nmnts;
    caller must fork next: the child becomes pid 1); net=0 = empty network */
 int enter_ns(int net, int full) {
         int fl = CLONE_NEWNS;
+        int s;
+        struct ifreq ifr;
         if (full) fl |= CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS;
         if (!net) fl |= CLONE_NEWNET;
 
@@ -28,8 +30,7 @@ int enter_ns(int net, int full) {
         }
         if (net) return 0;
 
-        int s = socket(AF_INET, SOCK_DGRAM, 0);
-        struct ifreq ifr;
+        s = socket(AF_INET, SOCK_DGRAM, 0);
         memset(&ifr, 0, sizeof(ifr));
         strcpy(ifr.ifr_name, "lo");
         if (s >= 0 && ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
@@ -60,6 +61,7 @@ static int gmount(const char* src, const char* rel, const char* type,
 static int gdev_node(const char* name, unsigned maj, unsigned min) {
         char host[64], rel[64], p[PATH_MAX];
         struct stat st;
+        int fd;
 
         snprintf(host, sizeof(host), "/dev/%s", name);
         snprintf(rel, sizeof(rel), "dev/%s", name);
@@ -68,7 +70,7 @@ static int gdev_node(const char* name, unsigned maj, unsigned min) {
         if (stat(host, &st) == 0 && S_ISCHR(st.st_mode) &&
             st.st_rdev == makedev(maj, min)) {
                 if (nmnts >= MAXMNT) return -1;
-                int fd = open(p, O_CREAT | O_WRONLY, 0666);
+                fd = open(p, O_CREAT | O_WRONLY, 0666);
                 if (fd < 0) return -1;
                 close(fd);
                 if (mount(host, p, NULL, MS_BIND, NULL)) {
@@ -104,6 +106,7 @@ void fifo_path(char* out, size_t size) {
 /* host fifo -> /run/cmd.fifo in the app; "cr send" writes into it */
 static int mount_fifo(void) {
         char host[PATH_MAX], target[PATH_MAX];
+        int fd;
 
         fifo_path(host, sizeof(host));
         if (mkdir_p(FIFODIR)) {
@@ -117,7 +120,7 @@ static int mount_fifo(void) {
         }
 
         guest_path(target, sizeof(target), "run/cmd.fifo");
-        int fd = open(target, O_CREAT | O_WRONLY, 0600);
+        fd = open(target, O_CREAT | O_WRONLY, 0600);
         if (fd < 0) return 1;
         close(fd);
         if (nmnts >= MAXMNT || mount(host, target, NULL, MS_BIND, NULL)) {
@@ -160,16 +163,18 @@ int share_prepare(const struct share* s) {
 
 /* host dir -> guest path, nosuid/nodev, read-only when mode is read */
 static int mount_shares(const struct cfg* c) {
-        for (int i = 0; i < c->nshare; i++) {
+        int i;
+        for (i = 0; i < c->nshare; i++) {
                 const struct share* s = &c->share[i];
                 char target[PATH_MAX];
+                unsigned long fl;
 
                 if (share_prepare(s)) return 1;
                 if (gmount(s->host, s->guest + 1, NULL, MS_BIND, NULL))
                         return 1;
 
                 guest_path(target, sizeof(target), s->guest + 1);
-                unsigned long fl = MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV;
+                fl = MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV;
                 if (s->mode == SH_READ) fl |= MS_RDONLY;
                 if (mount(NULL, target, NULL, fl, NULL)) {
                         perror("cr: remount share");
@@ -189,6 +194,8 @@ int mount_guest(const struct cfg* c) {
         };
 
         char p[PATH_MAX];
+        struct stat st;
+        size_t i;
 
         /* make the rootfs a mount point so the guest's /proc/mounts has a "/"
            (pacman's disk-space check needs it; arch-chroot does the same) */
@@ -208,7 +215,7 @@ int mount_guest(const struct cfg* c) {
         /* minimal /dev: host disks and other devices are not visible */
         if (gmount("tmpfs", "dev", "tmpfs", MS_NOSUID, "mode=755,size=1m"))
                 return 1;
-        for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
+        for (i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
                 if (gdev_node(nodes[i].name, nodes[i].maj, nodes[i].min))
                         return 1;
         if (gmount("devpts", "dev/pts", "devpts", MS_NOSUID | MS_NOEXEC,
@@ -243,12 +250,13 @@ int mount_guest(const struct cfg* c) {
         if (c->x11 == X11_ISOLATED) {
                 /* only the nested server's socket, never the host display's */
                 char host[64], p[PATH_MAX];
+                int fd;
                 snprintf(host, sizeof(host), "/tmp/.X11-unix/X%d", c->xdisplay);
                 guest_path(p, sizeof(p), "tmp/.X11-unix");
                 mkdir_p(p);
                 snprintf(p + strlen(p), sizeof(p) - strlen(p), "/X%d",
                          c->xdisplay);
-                int fd = open(p, O_CREAT | O_WRONLY, 0600);
+                fd = open(p, O_CREAT | O_WRONLY, 0600);
                 if (fd < 0) return 1;
                 close(fd);
                 if (nmnts >= MAXMNT || mount(host, p, NULL, MS_BIND, NULL)) {
@@ -260,7 +268,6 @@ int mount_guest(const struct cfg* c) {
 
         /* portage and others refuse to work when this is not a real device */
         guest_path(p, sizeof(p), "dev/null");
-        struct stat st;
         if (stat(p, &st) || !S_ISCHR(st.st_mode)) {
                 fprintf(stderr,
                         "cr: %s is not a character device after mounting\n", p);
@@ -277,10 +284,11 @@ void unmount_guest(void) {
 /* the guest gets the host's resolver config as a real file (no symlink) */
 void setup_dns(int net) {
         char p[PATH_MAX];
+        FILE* fp;
         guest_path(p, sizeof(p), "etc/resolv.conf");
         unlink(p);
         if (net && copy_file("/etc/resolv.conf", p, 0644, 0) == 0) return;
-        FILE* fp = fopen(p, "w");
+        fp = fopen(p, "w");
         if (fp) fclose(fp);
         if (net)
                 fprintf(stderr,

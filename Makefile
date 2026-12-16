@@ -1,6 +1,6 @@
 
 CC ?= cc
-CFLAGS ?= -O2 -Wall -Wextra -std=c99
+CFLAGS ?= -O2 -Wall -Wextra -std=c89 -pedantic -Wdeclaration-after-statement -D_GNU_SOURCE
 PREFIX ?= /usr/local
 
 all: cr

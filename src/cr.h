@@ -1,7 +1,9 @@
 #ifndef CR_H
 #define CR_H
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -12,6 +14,13 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+/* 64-bit unsigned: "long long" is not C89, so mark it as an extension */
+#ifdef __GNUC__
+__extension__ typedef unsigned long long u64;
+#else
+typedef unsigned long u64;
+#endif
 
 #define ROOTS "/var/lib/cr/rootfs"
 #define CACHE "/var/cache/cr"
@@ -60,14 +69,13 @@ struct cfg {
         int fifo;             /* FIFO=yes: command fifo, see cr send */
         char base[64];        /* CHROOT_BASE=arch (default) */
         char local[PATH_MAX]; /* CHROOT_LOCAL=local tarball or dir (optional) */
-        unsigned long long
-            memlimit; /* bytes, 0 = none (MEMLIMIT, default 512mb) */
-        unsigned long long pidlimit; /* 0 = none (PIDLIMIT, default 512) */
-        double cpulimit;             /* cores, 0 = none (CPULIMIT) */
-        int enc;               /* ENCRYPTION=yes: rootfs in a LUKS2 image */
+        u64 memlimit;         /* bytes, 0 = none (MEMLIMIT, 512mb) */
+        u64 pidlimit;         /* 0 = none (PIDLIMIT, default 512) */
+        double cpulimit;      /* cores, 0 = none (CPULIMIT) */
+        int enc;              /* ENCRYPTION=yes: rootfs in a LUKS2 image */
         char enckey[PATH_MAX]; /* ENCRYPTION_KEY=keyfile (optional, else ask) */
-        unsigned long long
-            encsize; /* ENCRYPTION_SIZE, default 8gb (sparse file) */
+        u64 encsize;           /* ENCRYPTION_SIZE, default 8gb (sparse file) */
+        char fetcher[PATH_MAX]; /* FETCHER=cmd: prints a URL to stdout */
         int nshare;
         struct share share[MAXSHARE];
 };
@@ -81,6 +89,8 @@ void paths(const char* app);
 int mkdir_p(const char* path);
 void guest_path(char* out, size_t size, const char* name);
 int copy_file(const char* src, const char* dst, mode_t mode, int own);
+void u64_str(u64 v, char* out, size_t size);
+int u64_parse(const char* s, u64* out, const char** end);
 
 /* config.c */
 struct baseinfo {
@@ -115,6 +125,7 @@ void xiso_kill(void);
 
 /* guest.c */
 int lifecycle(const char* fn);
+int fetch_file(const char* url, const char* out); /* FETCHER or /dev/tcp */
 
 /* list.c */
 int list_cmd(const char* what);

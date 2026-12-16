@@ -12,11 +12,11 @@ static int cmp(const void* a, const void* b) { return strcmp(a, b); }
 
 /* sorted names of the NAMEext files in dir (ext NULL: its subdirectories) */
 static int collect(const char* dir, const char* ext) {
+        int n = 0;
+        struct dirent* e;
         DIR* d = opendir(dir);
         if (!d) return 0;
 
-        int n = 0;
-        struct dirent* e;
         while (n < MAXLIST && (e = readdir(d))) {
                 const char* nm = e->d_name;
                 size_t l       = strlen(nm);
@@ -43,9 +43,9 @@ static int collect(const char* dir, const char* ext) {
 }
 
 static int width(int n, int min) {
-        int w = min;
-        for (int i = 0; i < n; i++) {
-                int l = (int)strlen(names[i]);
+        int w = min, i, l;
+        for (i = 0; i < n; i++) {
+                l = (int)strlen(names[i]);
                 if (l > w) w = l;
         }
         return w;
@@ -68,12 +68,13 @@ static void state(const char* s, int ok, int w) {
 /* the CHROOT_BASE an app config names (arch when it names none) */
 static void app_base(const char* name, char* out, size_t size) {
         char cmd[PBUF + 64];
+        FILE* fp;
         snprintf(
             cmd, sizeof(cmd),
             ". '%s/%.255s.cr' >/dev/null 2>&1; echo \"${CHROOT_BASE:-arch}\"",
             APPS, name);
-        out[0]   = 0;
-        FILE* fp = popen(cmd, "r");
+        out[0] = 0;
+        fp     = popen(cmd, "r");
         if (fp) {
                 if (fgets(out, (int)size, fp)) out[strcspn(out, "\r\n")] = 0;
                 pclose(fp);
@@ -84,6 +85,7 @@ static void app_base(const char* name, char* out, size_t size) {
 static void list_bases(void) {
         int n = collect(BASEDIR, BASE_EXT);
         int w = width(n, 4);
+        int i;
 
         head("BASES", BASEDIR);
         if (!n) {
@@ -91,7 +93,7 @@ static void list_bases(void) {
                 return;
         }
         printf("  %-*s  %s\n", w, "NAME", "FILE");
-        for (int i = 0; i < n; i++)
+        for (i = 0; i < n; i++)
                 printf("  %-*s  %s/%s" BASE_EXT "\n", w, names[i], BASEDIR,
                        names[i]);
         printf("\n");
@@ -100,6 +102,7 @@ static void list_bases(void) {
 static void list_apps(void) {
         int n = collect(APPS, ".cr");
         int w = width(n, 4);
+        int i;
 
         head("APPS", APPS);
         if (!n) {
@@ -109,7 +112,7 @@ static void list_apps(void) {
         printf("  %-*s  %-13s  %-8s  %-*s  %s\n", w, "NAME", "STATE", "BASE",
                (int)(sizeof(WRAPDIR) + w), "COMMAND", "CONFIG");
 
-        for (int i = 0; i < n; i++) {
+        for (i = 0; i < n; i++) {
                 char p[PBUF], base[64], cmdp[PBUF];
                 int inst, enc;
 
@@ -137,6 +140,7 @@ static void list_apps(void) {
 static void list_chroots(void) {
         int n = collect(ROOTS, NULL);
         int w = width(n, 4);
+        int i;
 
         head("CHROOTS", ROOTS);
         if (!n) {
@@ -145,7 +149,7 @@ static void list_chroots(void) {
         }
         printf("  %-*s  %-13s  %s\n", w, "NAME", "STATE", "PATH");
 
-        for (int i = 0; i < n; i++) {
+        for (i = 0; i < n; i++) {
                 char p[PBUF];
                 int inst, orphan, enc;
 

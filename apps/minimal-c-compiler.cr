@@ -11,7 +11,7 @@ PIDLIMIT=256
 
 first_run() {
     # newest release of x86_64-linux from ziglang.org
-    url=$(curl -fsSL https://ziglang.org/download/index.json | tr -d ' \n\t' |
+    url=$(fetch_cat https://ziglang.org/download/index.json | tr -d ' \n\t' |
         grep -o '"x86_64-linux":{"tarball":"[^"]*"' | grep '/download/' |
         head -1 | cut -d'"' -f6)
     [ -n "$url" ] || { echo "cr: cannot find the zig download" >&2; return 1; }

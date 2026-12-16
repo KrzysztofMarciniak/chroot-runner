@@ -20,8 +20,10 @@ static int write_xauth(const char* path, int display) {
         unsigned char cookie[16];
         char host[256], num[16];
         const char* name = "MIT-MAGIC-COOKIE-1";
+        FILE *r, *f;
+        int fd;
 
-        FILE* r = fopen("/dev/urandom", "r");
+        r = fopen("/dev/urandom", "r");
         if (!r || fread(cookie, 1, sizeof(cookie), r) != sizeof(cookie)) {
                 if (r) fclose(r);
                 return -1;
@@ -33,8 +35,8 @@ static int write_xauth(const char* path, int display) {
         snprintf(num, sizeof(num), "%d", display);
 
         unlink(path);
-        int fd  = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
-        FILE* f = fd < 0 ? NULL : fdopen(fd, "w");
+        fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        f  = fd < 0 ? NULL : fdopen(fd, "w");
         if (!f) return -1;
 
         put16(f, 256); /* FamilyLocal */
@@ -60,7 +62,8 @@ static int display_free(int n) {
 
 int xiso_start(struct cfg* c) {
         char auth[PATH_MAX], sock[64], disp[16], title[300];
-        int n;
+        struct timespec ts;
+        int n, i, fd;
 
         if (!getenv("DISPLAY")) {
                 fprintf(stderr,
@@ -88,7 +91,7 @@ int xiso_start(struct cfg* c) {
         if (xpid < 0) die("fork");
         if (!xpid) {
                 setsid(); /* ctrl-c in the terminal skips it */
-                int fd = open(xlog, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                fd = open(xlog, O_WRONLY | O_CREAT | O_TRUNC, 0600);
                 if (fd >= 0) {
                         dup2(fd, 1);
                         dup2(fd, 2);
@@ -101,7 +104,9 @@ int xiso_start(struct cfg* c) {
         }
 
         /* wait for its socket, up to 10 s */
-        for (int i = 0; i < 200; i++) {
+        ts.tv_sec  = 0;
+        ts.tv_nsec = 50 * 1000 * 1000;
+        for (i = 0; i < 200; i++) {
                 struct stat st;
                 int status;
 
@@ -118,7 +123,7 @@ int xiso_start(struct cfg* c) {
                         unlink(auth);
                         return 1;
                 }
-                nanosleep(&(struct timespec){0, 50 * 1000 * 1000}, NULL);
+                nanosleep(&ts, NULL);
         }
         fprintf(stderr, "cr: Xephyr did not start; see %s\n", xlog);
         xiso_stop();

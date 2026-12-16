@@ -39,6 +39,7 @@ void crypt_destroy(void) {
    data is gone */
 static int make_keyfile(const char* key) {
         unsigned char buf[64];
+        int fd, bad;
         int in = open("/dev/urandom", O_RDONLY);
         if (in < 0 || read(in, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) {
                 perror("cr: /dev/urandom");
@@ -46,12 +47,12 @@ static int make_keyfile(const char* key) {
                 return 1;
         }
         close(in);
-        int fd = open(key, O_CREAT | O_EXCL | O_WRONLY, 0400);
+        fd = open(key, O_CREAT | O_EXCL | O_WRONLY, 0400);
         if (fd < 0) {
                 perror(key);
                 return 1;
         }
-        int bad = write(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf);
+        bad = write(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf);
         close(fd);
         memset(buf, 0, sizeof(buf));
         if (bad) {
@@ -123,7 +124,8 @@ int crypt_open(const struct cfg* c) {
 int crypt_prepare(const struct cfg* c, int* fresh) {
         char img[PATH_MAX], name[NAME_MAX + 16], mp[PATH_MAX], marker[PATH_MAX];
         char* a[12];
-        int n = 0;
+        char *mk[6], *cl[4];
+        int n = 0, fd;
 
         *fresh = 0;
         img_path(img, sizeof(img));
@@ -142,7 +144,7 @@ int crypt_prepare(const struct cfg* c, int* fresh) {
         if (c->enckey[0] && access(c->enckey, F_OK) && make_keyfile(c->enckey))
                 return 1;
 
-        int fd = open(img, O_CREAT | O_EXCL | O_WRONLY, 0600);
+        fd = open(img, O_CREAT | O_EXCL | O_WRONLY, 0600);
         if (fd < 0) {
                 perror(img);
                 return 1;
@@ -183,9 +185,17 @@ int crypt_prepare(const struct cfg* c, int* fresh) {
 
         map_path(mp, sizeof(mp));
         map_name(name, sizeof(name));
-        char* mk[] = {"mkfs.ext4", "-q", "-L", "cr", mp, NULL};
+        mk[0] = "mkfs.ext4";
+        mk[1] = "-q";
+        mk[2] = "-L";
+        mk[3] = "cr";
+        mk[4] = mp;
+        mk[5] = NULL;
         if (run(mk)) {
-                char* cl[] = {"cryptsetup", "close", name, NULL};
+                cl[0] = "cryptsetup";
+                cl[1] = "close";
+                cl[2] = name;
+                cl[3] = NULL;
                 run(cl);
                 unlink(img);
                 return 1;
@@ -217,29 +227,35 @@ static void kill_holders(void) {
         char mp[PATH_MAX], path[PATH_MAX], fp[PATH_MAX + 300];
         struct stat st;
         struct dirent *e, *fe;
-        int killed = 0;
+        int killed = 0, hit, i;
+        dev_t dev;
+        DIR *d, *f;
+        pid_t pid;
+        const char* links[3];
 
+        links[0] = "root";
+        links[1] = "cwd";
+        links[2] = "exe";
         map_path(mp, sizeof(mp));
         if (stat(mp, &st)) return;
-        dev_t dev = st.st_rdev;
+        dev = st.st_rdev;
 
-        DIR* d = opendir("/proc");
+        d = opendir("/proc");
         if (!d) return;
         while ((e = readdir(d))) {
                 if (!isdigit((unsigned char)e->d_name[0])) continue;
-                pid_t pid = (pid_t)atoi(e->d_name);
+                pid = (pid_t)atoi(e->d_name);
                 if (pid == getpid()) continue;
 
-                int hit             = 0;
-                const char* links[] = {"root", "cwd", "exe"};
-                for (int i = 0; i < 3 && !hit; i++) {
+                hit = 0;
+                for (i = 0; i < 3 && !hit; i++) {
                         snprintf(path, sizeof(path), "/proc/%d/%s", (int)pid,
                                  links[i]);
                         hit = on_dev(path, dev);
                 }
                 if (!hit) {
                         snprintf(path, sizeof(path), "/proc/%d/fd", (int)pid);
-                        DIR* f = opendir(path);
+                        f = opendir(path);
                         if (f) {
                                 while (!hit && (fe = readdir(f))) {
                                         if (fe->d_name[0] == '.') continue;
@@ -263,17 +279,26 @@ static void kill_holders(void) {
 
 void crypt_close(void) {
         char name[NAME_MAX + 16];
+        char *cl[4], *df[5];
+        int i;
 
         kill_holders();
         if (umount2(root, 0) && errno == EBUSY) umount2(root, MNT_DETACH);
         map_name(name, sizeof(name));
-        char* cl[] = {"cryptsetup", "close", name, NULL};
-        for (int i = 0; i < 10; i++) {
+        cl[0] = "cryptsetup";
+        cl[1] = "close";
+        cl[2] = name;
+        cl[3] = NULL;
+        for (i = 0; i < 10; i++) {
                 if (run_quiet(cl) == 0 || !crypt_is_open()) return;
                 kill_holders();
                 usleep(200000);
         }
-        char* df[] = {"cryptsetup", "close", "--deferred", name, NULL};
+        df[0] = "cryptsetup";
+        df[1] = "close";
+        df[2] = "--deferred";
+        df[3] = name;
+        df[4] = NULL;
         if (run_quiet(df))
                 fprintf(stderr, "cr: warning: could not close %s\n", name);
 }
@@ -282,6 +307,7 @@ void crypt_close(void) {
 int encrypt_key_app(void) {
         struct cfg c;
         char img[PATH_MAX];
+        char *add[6], *chg[4];
 
         if (cfg_load(&c)) return 1;
         if (!c.enc) {
@@ -298,10 +324,17 @@ int encrypt_key_app(void) {
         }
         if (c.enckey[0]) {
                 /* unlocked by the keyfile: add a passphrase next to it */
-                char* add[] = {"cryptsetup", "luksAddKey", "--key-file",
-                               c.enckey,     img,          NULL};
+                add[0] = "cryptsetup";
+                add[1] = "luksAddKey";
+                add[2] = "--key-file";
+                add[3] = c.enckey;
+                add[4] = img;
+                add[5] = NULL;
                 return run(add);
         }
-        char* chg[] = {"cryptsetup", "luksChangeKey", img, NULL};
+        chg[0] = "cryptsetup";
+        chg[1] = "luksChangeKey";
+        chg[2] = img;
+        chg[3] = NULL;
         return run(chg);
 }

@@ -1,19 +1,20 @@
 #include "cr.h"
 
-#define NLINES 16
+#define NLINES 17
 
 static void chomp(char* s) { s[strcspn(s, "\r\n")] = 0; }
 
 /* split "a, b,c" in place; returns count, or -1 if more than max */
 static int split(char* s, char* out[], int max) {
         int n = 0;
+        char* e;
         while (*s) {
                 while (*s == ' ' || *s == '\t' || *s == ',') s++;
                 if (!*s) break;
                 if (n >= max) return -1;
                 out[n++] = s;
                 while (*s && *s != ',') s++;
-                char* e = s;
+                e = s;
                 if (*s) *s++ = 0;
                 while (e > out[n - 1] && (e[-1] == ' ' || e[-1] == '\t'))
                         *--e = 0;
@@ -30,23 +31,22 @@ static int mode_of(const char* s) {
 }
 
 /* "512mb", "2g", "1048576", or max/none/0 = no limit */
-static int parse_size(const char* s, unsigned long long* out) {
-        char* e;
+static int parse_size(const char* s, u64* out) {
+        const char* e;
+        u64 v, mul = 1;
         if (!strcmp(s, "max") || !strcmp(s, "none") ||
             !strcmp(s, "unlimited")) {
                 *out = 0;
                 return 0;
         }
-        unsigned long long v = strtoull(s, &e, 10);
-        if (e == s) return -1;
+        if (u64_parse(s, &v, &e)) return -1;
         while (*e == ' ') e++;
-        unsigned long long mul = 1;
         if (!strcasecmp(e, "k") || !strcasecmp(e, "kb"))
-                mul = 1ULL << 10;
+                mul = (u64)1 << 10;
         else if (!strcasecmp(e, "m") || !strcasecmp(e, "mb"))
-                mul = 1ULL << 20;
+                mul = (u64)1 << 20;
         else if (!strcasecmp(e, "g") || !strcasecmp(e, "gb"))
-                mul = 1ULL << 30;
+                mul = (u64)1 << 30;
         else if (*e)
                 return -1;
         *out = v * mul;
@@ -74,6 +74,7 @@ static int load_shares(struct cfg* c, char* smode, char* shost, char* sguest) {
         int nm = split(smode, m, MAXSHARE);
         int nh = split(shost, h, MAXSHARE);
         int ng = split(sguest, g, MAXSHARE);
+        int n, i;
 
         if (nm < 0 || nh < 0 || ng < 0) {
                 fprintf(stderr, "cr: at most %d shares\n", MAXSHARE);
@@ -81,7 +82,7 @@ static int load_shares(struct cfg* c, char* smode, char* shost, char* sguest) {
         }
         if (nm == 0 || (nm == 1 && !strcmp(m[0], "no"))) return 0;
 
-        int n = nh ? nh : 1;
+        n = nh ? nh : 1;
         if (nm != 1 && nm != n) {
                 fprintf(stderr, "cr: SHARE needs 1 or %d values\n", n);
                 return 1;
@@ -91,7 +92,7 @@ static int load_shares(struct cfg* c, char* smode, char* shost, char* sguest) {
                 return 1;
         }
 
-        for (int i = 0; i < n; i++) {
+        for (i = 0; i < n; i++) {
                 struct share* s = &c->share[i];
                 s->mode         = mode_of(m[nm == 1 ? 0 : i]);
                 if (s->mode < 0) {
@@ -126,6 +127,12 @@ static int load_shares(struct cfg* c, char* smode, char* shost, char* sguest) {
 /* one shell start reads every setting: the config is sourced once */
 int cfg_load(struct cfg* c) {
         char cmd[PATH_MAX + 512], v[NLINES][PATH_MAX];
+        FILE* fp;
+        int i;
+        unsigned xw, xh;
+        char junk;
+        char* e;
+        const char* ce;
 
         memset(c, 0, sizeof(*c));
         snprintf(cmd, sizeof(cmd),
@@ -137,12 +144,13 @@ int cfg_load(struct cfg* c) {
                  " echo \"${SECCOMP:-yes}\"; echo \"${CHROOT_BASE:-arch}\";"
                  " echo \"$CHROOT_LOCAL\"; echo \"${FIFO:-no}\";"
                  " echo \"${X11_SIZE:-1280x800}\"; echo \"${ENCRYPTION:-no}\";"
-                 " echo \"$ENCRYPTION_KEY\"; echo \"${ENCRYPTION_SIZE:-8gb}\"",
+                 " echo \"$ENCRYPTION_KEY\"; echo \"${ENCRYPTION_SIZE:-8gb}\";"
+                 " echo \"$FETCHER\"",
                  config);
 
-        FILE* fp = popen(cmd, "r");
+        fp = popen(cmd, "r");
         if (!fp) die("popen");
-        for (int i = 0; i < NLINES; i++) {
+        for (i = 0; i < NLINES; i++) {
                 v[i][0] = 0;
                 if (fgets(v[i], sizeof(v[i]), fp)) chomp(v[i]);
         }
@@ -158,8 +166,6 @@ int cfg_load(struct cfg* c) {
                 return 1;
         }
 
-        unsigned xw, xh;
-        char junk;
         if (sscanf(v[12], "%ux%u%c", &xw, &xh, &junk) != 2 || xw < 320 ||
             xh < 240 || xw > 16384 || xh > 16384) {
                 fprintf(stderr, "cr: bad X11_SIZE (use WIDTHxHEIGHT): %s\n",
@@ -178,7 +184,8 @@ int cfg_load(struct cfg* c) {
         }
         if (v[14][0] && clean_path(v[14], "ENCRYPTION_KEY")) return 1;
         snprintf(c->enckey, sizeof(c->enckey), "%s", v[14]);
-        if (parse_size(v[15], &c->encsize) || c->encsize < (64ULL << 20)) {
+        snprintf(c->fetcher, sizeof(c->fetcher), "%s", v[16]);
+        if (parse_size(v[15], &c->encsize) || c->encsize < ((u64)64 << 20)) {
                 fprintf(stderr, "cr: bad ENCRYPTION_SIZE (min 64mb): %s\n",
                         v[15]);
                 return 1;
@@ -205,9 +212,7 @@ int cfg_load(struct cfg* c) {
                 fprintf(stderr, "cr: bad MEMLIMIT: %s\n", v[5]);
                 return 1;
         }
-        char* e;
-        c->pidlimit = strtoull(v[6], &e, 10);
-        if (e == v[6] || *e) {
+        if (u64_parse(v[6], &c->pidlimit, &ce) || *ce) {
                 fprintf(stderr, "cr: bad PIDLIMIT: %s\n", v[6]);
                 return 1;
         }
@@ -222,6 +227,8 @@ int cfg_load(struct cfg* c) {
 /* what the base file says about where its rootfs comes from */
 int base_info(struct baseinfo* b) {
         char cmd[PATH_MAX + 512], v[4][PATH_MAX];
+        FILE* fp;
+        int i;
 
         memset(b, 0, sizeof(*b));
         snprintf(cmd, sizeof(cmd),
@@ -231,9 +238,9 @@ int base_info(struct baseinfo* b) {
                  " echo \"$BASE_SUBDIR\"; echo \"${BASE_STRIP:-0}\"",
                  basefile);
 
-        FILE* fp = popen(cmd, "r");
+        fp = popen(cmd, "r");
         if (!fp) die("popen");
-        for (int i = 0; i < 4; i++) {
+        for (i = 0; i < 4; i++) {
                 v[i][0] = 0;
                 if (fgets(v[i], sizeof(v[i]), fp)) chomp(v[i]);
         }

@@ -15,8 +15,8 @@ only sees its own rootfs and the share points you give it, not the host.
                            # rootfs   -> /var/lib/cr/rootfs/APP
                            # shares   -> /srv/cr/APP
 
-Needs: a C compiler, `curl`, `tar` (with zstd/xz for the archives you use),
-root privileges. Cgroup limits need cgroup v2.
+Needs: a C89 compiler, `wget` (or another `FETCHER`), `tar` (with zstd/xz for
+the archives you use), root privileges. Cgroup limits need cgroup v2.
 
 Source layout (`src/`): `main.c` (commands), `app.c` (install, run, remove,
 list, add, bin, share), `mount.c` (namespaces, mounts, dns, shares),
@@ -86,6 +86,7 @@ Helpers available in the config:
     fetch URL                 download into /var/cache/cr, prints the path
     fetch_extract URL DIR [N] download and unpack into DIR of the rootfs,
                               dropping N leading path parts
+    fetch_cat URL             print the body of URL to stdout (uses FETCHER)
     $ROOTFS                   path of the app's rootfs on the host
 
 Package names belong to the base: `firefox` on Arch, `www-client/firefox-bin`
@@ -282,3 +283,17 @@ when the command ends. `cr encrypt-key APP` changes the passphrase (with
 `ENCRYPTION_KEY` set it adds a passphrase next to the keyfile). Needs
 `cryptsetup` and `mkfs.ext4` on the host. Shares (`SHAREDIR_HOST`) are not
 encrypted. Lose the passphrase or keyfile and the data is gone.
+
+## Fetching
+
+All downloads (base archives, `fetch`, `fetch_extract`, `fetch_cat`) go through
+one fetcher. The default is `wget -qO-`. To use something else, set `FETCHER`
+in the app config or the environment to any command that takes a URL as its
+last argument and prints the body to stdout:
+
+    FETCHER="curl -fsSL"
+    FETCHER="fetch -qo -"
+    FETCHER="busybox wget -qO-"
+
+Set `FETCHER=` (empty) to use no external tool: cr then does a plain HTTP/1.0
+GET over bash's `/dev/tcp` (http only, no https, needs bash).

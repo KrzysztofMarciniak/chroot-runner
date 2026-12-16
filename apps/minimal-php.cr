@@ -12,7 +12,7 @@ first_run() {
     list=https://dl.static-php.dev/static-php-cli/common
     url=${PHP_URL:-}
     if [ -z "$url" ]; then
-        name=$(curl -fsSL "$list/?format=json" | tr ',' '\n' |
+        name=$(fetch_cat "$list/?format=json" | tr ',' '\n' |
             grep -o 'php-[0-9.]*-cli-linux-x86_64\.tar\.gz' | sort -uV | tail -1)
         [ -n "$name" ] && url=$list/$name
     fi

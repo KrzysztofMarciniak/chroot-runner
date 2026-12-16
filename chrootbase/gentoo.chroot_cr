@@ -5,7 +5,7 @@ BASE_STRIP=0
 # the stage3 file name contains a date: ask Gentoo for the latest one
 base_url() {
     mirror="https://distfiles.gentoo.org/releases/amd64/autobuilds"
-    path=$(curl -fsSL "$mirror/latest-stage3-amd64-openrc.txt" |
+    path=$(fetch_cat "$mirror/latest-stage3-amd64-openrc.txt" |
         awk '/^[0-9]+T[0-9]+Z\/stage3-amd64-openrc/ { print $1; exit }')
     [ -n "$path" ] && echo "$mirror/$path"
 }

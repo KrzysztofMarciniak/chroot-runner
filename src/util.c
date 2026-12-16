@@ -12,6 +12,7 @@ void die(const char* s) {
 }
 
 int run(char* const args[]) {
+        int status;
         pid_t p = fork();
         if (p < 0) die("fork");
         if (!p) {
@@ -20,13 +21,13 @@ int run(char* const args[]) {
                 _exit(127);
         }
 
-        int status;
         if (waitpid(p, &status, 0) < 0) die("waitpid");
         return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 
 /* like run(), but the command's stdout is discarded */
 int run_quiet(char* const args[]) {
+        int status;
         pid_t p = fork();
         if (p < 0) die("fork");
         if (!p) {
@@ -40,9 +41,31 @@ int run_quiet(char* const args[]) {
                 _exit(127);
         }
 
-        int status;
         if (waitpid(p, &status, 0) < 0) die("waitpid");
         return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+/* decimal digits only: avoids strtoull and printf("%llu") (both C99) */
+int u64_parse(const char* s, u64* out, const char** end) {
+        u64 v         = 0;
+        const char* p = s;
+        while (*p >= '0' && *p <= '9') v = v * 10 + (u64)(*p++ - '0');
+        if (p == s) return -1;
+        *out = v;
+        if (end) *end = p;
+        return 0;
+}
+
+void u64_str(u64 v, char* out, size_t size) {
+        char tmp[24];
+        int n = 0;
+        size_t i;
+        do {
+                tmp[n++] = (char)('0' + (int)(v % 10));
+                v /= 10;
+        } while (v && n < (int)sizeof(tmp));
+        for (i = 0; i < size - 1 && n > 0; i++) out[i] = tmp[--n];
+        out[i] = 0;
 }
 
 int valid(const char* s) {
@@ -67,10 +90,11 @@ void paths(const char* app) {
 
 int mkdir_p(const char* path) {
         char tmp[PATH_MAX];
+        char* p;
         if (strlen(path) >= sizeof(tmp)) return -1;
         strcpy(tmp, path);
 
-        for (char* p = tmp + 1; *p; p++) {
+        for (p = tmp + 1; *p; p++) {
                 if (*p == '/') {
                         *p = '\0';
                         if (mkdir(tmp, 0755) && errno != EEXIST) return -1;
@@ -88,16 +112,18 @@ void guest_path(char* out, size_t size, const char* name) {
 }
 
 int copy_file(const char* src, const char* dst, mode_t mode, int own) {
-        FILE* in = fopen(src, "r");
+        char buf[4096];
+        size_t n;
+        FILE *in, *out;
+
+        in = fopen(src, "r");
         if (!in) return -1;
         unlink(dst);
-        FILE* out = fopen(dst, "w");
+        out = fopen(dst, "w");
         if (!out) {
                 fclose(in);
                 return -1;
         }
-        char buf[4096];
-        size_t n;
         while ((n = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, n, out);
         fclose(in);
         fclose(out);

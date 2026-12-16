@@ -17,9 +17,10 @@ static char cg_leaf[PATH_MAX];
 static char cg_orig[PATH_MAX + 32];
 
 static int wr(const char* path, const char* val) {
+        ssize_t n;
         int fd = open(path, O_WRONLY);
         if (fd < 0) return -1;
-        ssize_t n = write(fd, val, strlen(val));
+        n = write(fd, val, strlen(val));
         close(fd);
         return n < 0 ? -1 : 0;
 }
@@ -32,6 +33,7 @@ static int wrf(const char* dir, const char* file, const char* val) {
 
 int cgroup_enter(const struct cfg* c) {
         char top[] = CG_ROOT "/cr", line[PATH_MAX], v[64];
+        FILE* fp;
 
         if (!c->memlimit && !c->pidlimit && c->cpulimit <= 0) return 0;
 
@@ -43,7 +45,7 @@ int cgroup_enter(const struct cfg* c) {
 
         /* where we are now, so we can go back and remove our group */
         cg_orig[0] = 0;
-        FILE* fp   = fopen("/proc/self/cgroup", "r");
+        fp         = fopen("/proc/self/cgroup", "r");
         if (fp) {
                 while (fgets(line, sizeof(line), fp))
                         if (!strncmp(line, "0::", 3)) {
@@ -67,7 +69,7 @@ int cgroup_enter(const struct cfg* c) {
         if (mkdir(cg_leaf, 0755) && errno != EEXIST) goto fail;
 
         if (c->memlimit) {
-                snprintf(v, sizeof(v), "%llu", c->memlimit);
+                u64_str(c->memlimit, v, sizeof(v));
                 if (wrf(cg_leaf, "memory.max", v))
                         fprintf(stderr,
                                 "cr: warning: memory limit not applied\n");
@@ -75,13 +77,13 @@ int cgroup_enter(const struct cfg* c) {
                 wrf(cg_leaf, "memory.oom.group", "1");
         }
         if (c->pidlimit) {
-                snprintf(v, sizeof(v), "%llu", c->pidlimit);
+                u64_str(c->pidlimit, v, sizeof(v));
                 if (wrf(cg_leaf, "pids.max", v))
                         fprintf(stderr, "cr: warning: pid limit not applied\n");
         }
         if (c->cpulimit > 0) {
-                snprintf(v, sizeof(v), "%llu 100000",
-                         (unsigned long long)(c->cpulimit * 100000));
+                u64_str((u64)(c->cpulimit * 100000), v, sizeof(v));
+                strcat(v, " 100000");
                 if (wrf(cg_leaf, "cpu.max", v))
                         fprintf(stderr, "cr: warning: cpu limit not applied\n");
         }
@@ -156,34 +158,39 @@ static const int denied[] = {
 };
 #define NDENIED (int)(sizeof(denied) / sizeof(denied[0]))
 
+static void bpf(struct sock_filter* f, unsigned short code, unsigned char jt,
+                unsigned char jf, unsigned k) {
+        f->code = code;
+        f->jt   = jt;
+        f->jf   = jf;
+        f->k    = k;
+}
+
 static int seccomp_install(void) {
         struct sock_filter f[8 + 2 * NDENIED];
-        int n = 0;
+        struct sock_fprog prog;
+        int n = 0, i;
 
-        f[n++] = (struct sock_filter)BPF_STMT(
-            BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
-        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
-                                              AUDIT_ARCH_X86_64, 1, 0);
-        f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K,
-                                              SECCOMP_RET_KILL_PROCESS);
-        f[n++] = (struct sock_filter)BPF_STMT(
-            BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+        bpf(&f[n++], BPF_LD | BPF_W | BPF_ABS, 0, 0,
+            offsetof(struct seccomp_data, arch));
+        bpf(&f[n++], BPF_JMP | BPF_JEQ | BPF_K, 1, 0, AUDIT_ARCH_X86_64);
+        bpf(&f[n++], BPF_RET | BPF_K, 0, 0, SECCOMP_RET_KILL_PROCESS);
+        bpf(&f[n++], BPF_LD | BPF_W | BPF_ABS, 0, 0,
+            offsetof(struct seccomp_data, nr));
         /* x32 syscall numbers have bit 30 set */
-        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K,
-                                              0x40000000, 0, 1);
-        f[n++] = (struct sock_filter)BPF_STMT(
-            BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (ENOSYS & SECCOMP_RET_DATA));
-        for (int i = 0; i < NDENIED; i++) {
-                f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
-                                                      denied[i], 0, 1);
-                f[n++] = (struct sock_filter)BPF_STMT(
-                    BPF_RET | BPF_K,
+        bpf(&f[n++], BPF_JMP | BPF_JGE | BPF_K, 0, 1, 0x40000000);
+        bpf(&f[n++], BPF_RET | BPF_K, 0, 0,
+            SECCOMP_RET_ERRNO | (ENOSYS & SECCOMP_RET_DATA));
+        for (i = 0; i < NDENIED; i++) {
+                bpf(&f[n++], BPF_JMP | BPF_JEQ | BPF_K, 0, 1,
+                    (unsigned)denied[i]);
+                bpf(&f[n++], BPF_RET | BPF_K, 0, 0,
                     SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA));
         }
-        f[n++] =
-            (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+        bpf(&f[n++], BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
 
-        struct sock_fprog prog = {.len = (unsigned short)n, .filter = f};
+        prog.len    = (unsigned short)n;
+        prog.filter = f;
         return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
 }
 #else
@@ -199,6 +206,7 @@ int guest_main(const char* rootfs, char** cmd) {
         char term[64], display[64];
         const char *t = getenv("TERM"), *d = getenv("DISPLAY");
         const char* sc = getenv("CR_SECCOMP");
+        int cap;
 
         snprintf(term, sizeof(term), "%s", t ? t : "linux");
         snprintf(display, sizeof(display), "%s", d ? d : "");
@@ -213,7 +221,7 @@ int guest_main(const char* rootfs, char** cmd) {
         if (umount2("/.cr-old", MNT_DETACH)) die("umount old root");
         rmdir("/.cr-old");
 
-        for (int cap = 0; cap < 64; cap++)
+        for (cap = 0; cap < 64; cap++)
                 if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) && errno == EINVAL)
                         break;
 

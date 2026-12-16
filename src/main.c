@@ -1,25 +1,30 @@
 #include "cr.h"
 
 static int usage(int err) {
-        fprintf(
-            err ? stderr : stdout,
-            "usage: cr COMMAND [ARG]\n\n"
-            "  list [bases|apps|chroots]  show bases, apps and chroots with "
-            "locations\n"
-            "  add FILE                   add FILE.cr (app) or FILE.chroot_cr "
-            "(base)\n"
-            "  install APP                create the chroot and run first_run\n"
-            "  run APP                    run the app\n"
-            "  bin APP                    create the command " WRAPDIR
-            "/APP\n"
-            "  send APP CMD...            run CMD in the app (needs FIFO=yes)\n"
-            "  enter APP                  root shell in the chroot (mounted, "
-            "with network)\n"
-            "  share APP                  print the app's shared host dirs\n"
-            "  encrypt-key APP            set/change the passphrase "
-            "(ENCRYPTION=yes)\n"
-            "  remove APP                 delete the app's chroot and command\n"
-            "  help                       this text\n");
+        FILE* o = err ? stderr : stdout;
+        fprintf(o, "usage: cr COMMAND [ARG]\n\n");
+        fprintf(o,
+                "  list [bases|apps|chroots]  show bases, apps and chroots "
+                "with locations\n"
+                "  add FILE                   add FILE.cr (app) or "
+                "FILE.chroot_cr (base)\n"
+                "  install APP                create the chroot and run "
+                "first_run\n"
+                "  run APP                    run the app\n");
+        fprintf(o, "  bin APP                    create the command " WRAPDIR
+                   "/APP\n"
+                   "  send APP CMD...            run CMD in the app (needs "
+                   "FIFO=yes)\n"
+                   "  enter APP                  root shell in the chroot "
+                   "(mounted, with network)\n"
+                   "  share APP                  print the app's shared host "
+                   "dirs\n");
+        fprintf(o,
+                "  encrypt-key APP            set/change the passphrase "
+                "(ENCRYPTION=yes)\n"
+                "  remove APP                 delete the app's chroot and "
+                "command\n"
+                "  help                       this text\n");
         return err;
 }
 
@@ -43,12 +48,13 @@ int main(int argc, char** argv) {
 
         if (argc >= 4 && !strcmp(argv[1], "send")) {
                 char cmd[4096] = "";
+                int i;
                 if (getuid() != 0) {
                         fprintf(stderr, "cr: root privileges required\n");
                         return 1;
                 }
                 paths(argv[2]);
-                for (int i = 3; i < argc; i++) {
+                for (i = 3; i < argc; i++) {
                         if (strlen(cmd) + strlen(argv[i]) + 2 >= sizeof(cmd)) {
                                 fprintf(stderr, "cr: command too long\n");
                                 return 1;
