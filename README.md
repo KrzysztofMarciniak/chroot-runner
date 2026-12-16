@@ -101,6 +101,10 @@ Bases live in `/etc/cr/chrootbase/NAME.chroot_cr` (sources in
     gentoo    latest Gentoo stage3 (openrc), emerge with binary packages
     minimal   bare: one static busybox, directories, users. No package
               manager, no libc. Apps fetch their own tools (see apps/)
+    debian    Debian (debootstrap on the host), apt
+    trisquel  Trisquel (debootstrap + trisquel-keyring on the host), apt
+    guix      busybox + official Guix binary tarball, guix packages
+    nixos     busybox + official Nix tarball (single-user), nixpkgs attributes
 
 Add your own with `cr add mybase.chroot_cr`. A base file is a shell
 script:

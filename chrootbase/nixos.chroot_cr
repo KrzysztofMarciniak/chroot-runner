@@ -1,0 +1,87 @@
+# Nix (the package manager of NixOS) on a bare rootfs: busybox + the
+# official Nix tarball, single-user mode, no distro. Package names in app
+# configs are nixpkgs attributes, e.g. firefox. Packages go into the profile
+# /nix/var/nix/profiles/apps and their binaries are linked into
+# /usr/local/bin. This is Nix on a bare rootfs, not a full NixOS system.
+# Check https://releases.nixos.org/ for the newest NIX_VERSION.
+: "${NIX_VERSION:=2.24.10}"
+: "${NIX_CHANNEL:=nixpkgs-unstable}"
+: "${NIX_URL:=https://releases.nixos.org/nix/nix-$NIX_VERSION/nix-$NIX_VERSION-x86_64-linux.tar.xz}"
+: "${BUSYBOX_URL:=https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox}"
+
+base_build() {
+    for d in usr/bin usr/lib usr/local/bin etc/nix dev proc sys tmp run mnt opt \
+             var root home/app nix/store; do
+        mkdir -p "$ROOTFS/$d" || return 1
+    done
+    ln -sfn usr/bin "$ROOTFS/bin"
+    ln -sfn usr/lib "$ROOTFS/lib"
+    chmod 1777 "$ROOTFS/tmp"
+
+    bb=$(fetch "$BUSYBOX_URL") || return 1
+    cp "$bb" "$ROOTFS/usr/bin/busybox" || return 1
+    chmod 755 "$ROOTFS/usr/bin/busybox"
+    for a in $("$ROOTFS/usr/bin/busybox" --list); do
+        [ -e "$ROOTFS/usr/bin/$a" ] || ln -s busybox "$ROOTFS/usr/bin/$a"
+    done
+
+    echo 'root:x:0:0:root:/root:/bin/sh' > "$ROOTFS/etc/passwd"
+    echo 'root:x:0:' > "$ROOTFS/etc/group"
+    printf '127.0.0.1 localhost\n::1 localhost\n' > "$ROOTFS/etc/hosts"
+    mkdir -p "$ROOTFS/etc/ssl/certs"
+    [ -f /etc/ssl/certs/ca-certificates.crt ] &&
+        cp /etc/ssl/certs/ca-certificates.crt "$ROOTFS/etc/ssl/certs/"
+
+    # single-user: no build users, no sandbox (we are already in a chroot)
+    cat > "$ROOTFS/etc/nix/nix.conf" <<EOS
+build-users-group =
+sandbox = false
+filter-syscalls = false
+experimental-features = nix-command flakes
+EOS
+    fetch_extract "$NIX_URL" /opt/nix-install 1
+}
+
+nix_exec() {
+    chroot "$ROOTFS" /bin/sh -c '
+        export HOME=/root USER=root LANG=C.UTF-8
+        export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+        export PATH=/nix/var/nix/profiles/default/bin:/usr/bin
+        "$@"' sh "$@"
+}
+
+nix_link_bins() {
+    chroot "$ROOTFS" /bin/sh -c '
+        for f in /nix/var/nix/profiles/apps/bin/*; do
+            [ -e "$f" ] && ln -sf "$f" "/usr/local/bin/${f##*/}"
+        done'
+}
+
+pkg_install() {
+    nix_exec nix-env -p /nix/var/nix/profiles/apps -iA \
+        $(for p in "$@"; do echo "nixpkgs.$p"; done) || return 1
+    nix_link_bins
+}
+
+pkg_update() {
+    nix_exec nix-channel --update || return 1
+    nix_exec nix-env -p /nix/var/nix/profiles/apps -u || return 1
+    nix_link_bins
+}
+
+base_setup() {
+    add_guest_user
+    # register the bundled store paths and install nix + cacert into root's profile
+    chroot "$ROOTFS" /bin/sh -c '
+        set -e
+        export HOME=/root USER=root
+        cp -RPp /opt/nix-install/store/* /nix/store/
+        nix=$(ls -d /nix/store/*-nix-[0-9]* | grep -v "\.drv$" | head -1)
+        cacert=$(ls -d /nix/store/*-nss-cacert-* | grep -v "\.drv$" | head -1)
+        $nix/bin/nix-store --load-db < /opt/nix-install/.reginfo
+        $nix/bin/nix-env -i "$nix"
+        [ -n "$cacert" ] && $nix/bin/nix-env -i "$cacert"
+        rm -rf /opt/nix-install' || return 1
+    nix_exec nix-channel --add "https://nixos.org/channels/$NIX_CHANNEL" nixpkgs || return 1
+    nix_exec nix-channel --update
+}

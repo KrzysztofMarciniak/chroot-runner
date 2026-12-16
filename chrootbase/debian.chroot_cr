@@ -1,0 +1,34 @@
+# Debian, built on the host with debootstrap (host needs: debootstrap).
+# Package names in app configs are apt packages, e.g. firefox-esr.
+# Change the release with DEBIAN_SUITE.
+: "${DEBIAN_SUITE:=trixie}"
+: "${DEBIAN_MIRROR:=http://deb.debian.org/debian}"
+
+base_build() {
+    command -v debootstrap >/dev/null 2>&1 ||
+        { echo "cr: debootstrap is not installed on the host" >&2; return 1; }
+    debootstrap --variant=minbase --components=main \
+        --include=ca-certificates "$DEBIAN_SUITE" "$ROOTFS" "$DEBIAN_MIRROR"
+}
+
+pkg_install() {
+    chroot "$ROOTFS" /usr/bin/apt-get update || return 1
+    chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive \
+        /usr/bin/apt-get install -y --no-install-recommends "$@"
+}
+
+pkg_update() {
+    chroot "$ROOTFS" /usr/bin/apt-get update || return 1
+    chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive \
+        /usr/bin/apt-get dist-upgrade -y
+}
+
+base_setup() {
+    cat > "$ROOTFS/etc/apt/sources.list" <<EOS
+deb $DEBIAN_MIRROR $DEBIAN_SUITE main
+deb $DEBIAN_MIRROR $DEBIAN_SUITE-updates main
+deb http://deb.debian.org/debian-security $DEBIAN_SUITE-security main
+EOS
+    chroot "$ROOTFS" /usr/bin/id -u app >/dev/null 2>&1 ||
+        chroot "$ROOTFS" /usr/sbin/useradd -m -u 1000 -U -s /bin/bash app
+}

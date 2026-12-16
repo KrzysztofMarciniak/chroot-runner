@@ -1,0 +1,50 @@
+# Trisquel GNU/Linux (fully free), built on the host with debootstrap.
+# Host needs: debootstrap and the trisquel-keyring package (or set
+# TRISQUEL_KEYRING to the archive key file). Package names are apt packages,
+# e.g. abrowser. Aramo = Trisquel 11 (Ubuntu 22.04 based).
+: "${TRISQUEL_SUITE:=aramo}"
+: "${TRISQUEL_MIRROR:=http://archive.trisquel.org/trisquel}"
+: "${TRISQUEL_KEYRING:=/usr/share/keyrings/trisquel-archive-keyring.gpg}"
+: "${TRISQUEL_BUILD_SCRIPT:=}"      # debootstrap script; default: auto
+
+base_build() {
+    command -v debootstrap >/dev/null 2>&1 ||
+        { echo "cr: debootstrap is not installed on the host" >&2; return 1; }
+    [ -f "$TRISQUEL_KEYRING" ] ||
+        { echo "cr: Trisquel keyring not found: $TRISQUEL_KEYRING" >&2; return 1; }
+
+    s=$TRISQUEL_BUILD_SCRIPT
+    if [ -z "$s" ]; then
+        for n in "$TRISQUEL_SUITE" jammy gutsy; do
+            [ -e "/usr/share/debootstrap/scripts/$n" ] &&
+                { s=/usr/share/debootstrap/scripts/$n; break; }
+        done
+    fi
+    [ -n "$s" ] || { echo "cr: no debootstrap script found" >&2; return 1; }
+
+    debootstrap --variant=minbase --components=main \
+        --keyring="$TRISQUEL_KEYRING" --include=ca-certificates \
+        "$TRISQUEL_SUITE" "$ROOTFS" "$TRISQUEL_MIRROR" "$s"
+}
+
+pkg_install() {
+    chroot "$ROOTFS" /usr/bin/apt-get update || return 1
+    chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive \
+        /usr/bin/apt-get install -y --no-install-recommends "$@"
+}
+
+pkg_update() {
+    chroot "$ROOTFS" /usr/bin/apt-get update || return 1
+    chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive \
+        /usr/bin/apt-get dist-upgrade -y
+}
+
+base_setup() {
+    cat > "$ROOTFS/etc/apt/sources.list" <<EOS
+deb $TRISQUEL_MIRROR $TRISQUEL_SUITE main
+deb $TRISQUEL_MIRROR $TRISQUEL_SUITE-updates main
+deb $TRISQUEL_MIRROR $TRISQUEL_SUITE-security main
+EOS
+    chroot "$ROOTFS" /usr/bin/id -u app >/dev/null 2>&1 ||
+        chroot "$ROOTFS" /usr/sbin/useradd -m -u 1000 -U -s /bin/bash app
+}
