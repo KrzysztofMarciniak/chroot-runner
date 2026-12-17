@@ -42,7 +42,7 @@ static const char* const sh_fetch[] = {
     "  *) echo \"cr: GET $u: $l\" >&2; exit 1;;\n", " esac\n", "done\n",
     "' cr \"$1\"\n", "}\n",
     /* fetch_cat URL: the body of URL on stdout */
-    "fetch_cat() {\n", " ${FETCHER:-wget -qO-} \"$1\"\n", "fi\n", "}\n",
+    "fetch_cat() {\n", " ${FETCHER:-wget -qO-} \"$1\"\n", "}\n",
     /* fetch URL: download once into the cache, print the file path */
     "fetch() {\n", " f=" CACHE "/${1##*/}\n", " if [ ! -s \"$f\" ]; then\n",
     "  mkdir -p " CACHE "\n",
