@@ -103,7 +103,6 @@ Bases live in `/etc/cr/chrootbase/NAME.chroot_cr` (sources in
     minimal   bare: one static busybox, directories, users. No package
               manager, no libc. Apps fetch their own tools (see apps/)
     debian    Debian (debootstrap on the host), apt
-    trisquel  Trisquel (debootstrap + trisquel-keyring on the host), apt
     guix      busybox + official Guix binary tarball, guix packages
     nixos     busybox + official Nix tarball (single-user), nixpkgs attributes
 
@@ -187,6 +186,50 @@ the guest user is uid 1000, so it needs permission on them for writing.
     cp report.pdf "$(cr share firefox)"/       # host -> app
     ls "$(cr share firefox)"                   # app -> host
 
+## Example: guix-custom-icecat
+
+A privacy-hardened GNU IceCat from Guix with its own DNS server and ad blocking. `guix-default-icecat` is the same browser with stock settings.
+
+    cr add guix.chroot_cr
+    cr add guix-custom-icecat.cr
+    cr install guix-custom-icecat    # about 1 GB, mostly Guix itself
+    cr bin guix-custom-icecat
+    ln -s /usr/local/bin/cr/guix-custom-icecat /usr/local/bin/icecat
+    icecat
+
+Needs on the host: `tar` with xz, `wget`, root. Add `Xephyr` only if you
+switch it to `X11=isolated`.
+
+What it sets up:
+
+- **Base:** `guix` (busybox + the official Guix binary tarball). `icecat` and
+  its fonts come from the Guix substitute servers; without them Guix would
+  build IceCat from source.
+- **Local DNS:** `unbound` runs inside the chroot on `127.77.77.1:53` and ends
+  with the app. It blocks the domains of the StevenBlack fakenews-gambling-
+  porn-social list plus Google and YouTube (`DNS_BLOCK`), answers blocked
+  names with `0.0.0.0`, and sends everything else over DNS-over-TLS to
+  LibreDNS no-ads. There is no fallback to plain DNS. The list is refreshed
+  when older than 7 days. `LOCAL_DNS=no` uses browser DoH to
+  `https://doh.libredns.gr/noads` instead.
+- **Add-ons** (from gnuzilla.gnu.org, installed by policy and sideloaded):
+  uBlock Origin with extra filter lists, LocalCDN, Dark Background and Light
+  Text, Kiwix, Save Page WE. `EXT_LATEST=yes` fetches the newest versions
+  from addons.mozilla.org instead of the GNU-vetted files.
+- **Browser:** letterboxing and resistFingerprinting, dark theme, HTTPS-only,
+  cookie protection, tracking protection. WebGL, geolocation, telemetry,
+  autofill, picture-in-picture and web fonts are off. The profile lives in
+  tmpfs and is deleted on exit (`PROFILE_DIR=/home/app/profile` keeps it).
+- **Start page and bookmarks:** both are generated from the `links()` list in
+  the config. The start page (home page, Alt+Home) has a search box, the
+  links and a short text about the DNS server and add-ons. New tabs are blank.
+
+Settings at the top of the file: `LOCAL_DNS`, `DNS_ADDR`, `DNS_UPSTREAM`,
+`DNS_BLOCKLISTS`, `DNS_BLOCK`, `DNS_ALLOW`, `DNS_REFRESH_DAYS`, `EXT_LATEST`,
+`PROFILE_DIR`. A site that does not load may be blocked on purpose: check
+the blocklist, then `DNS_ALLOW`. Because `NETWORK=yes` shares the host
+network, the DNS server is reachable from the host's loopback only.
+
 ## Use cases
 
 **Untrusted browser.** Browse risky sites in a separate rootfs that has no
@@ -209,7 +252,7 @@ that has no network at all, so it cannot send the file anywhere.
 viewer change or delete them.
 
     NETWORK=no
-    X11=yes
+    X11=isolate
     SHARE=read
     SHAREDIR_HOST=/home/you/inbox
 
@@ -217,13 +260,6 @@ viewer change or delete them.
 with Go and busybox and nothing else: no package manager, no libc, no
 network. Build in `/home/app/share`, copy the result out of
 `/srv/cr/minimal-go`.
-
-**Your own rootfs.** Run a rootfs you built (debootstrap, buildroot, an
-exported container) without Arch or Gentoo.
-
-    CHROOT_BASE=minimal
-    CHROOT_LOCAL=/home/you/debian-rootfs.tar.zst
-    running() { guest /bin/bash; }
 
 **A different distro for one app.** Software that is easy to get on Gentoo
 or needs old libraries gets its own base, and the rest stays on Arch.
