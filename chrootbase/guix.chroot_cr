@@ -1,0 +1,202 @@
+# GNU Guix on a bare rootfs: busybox + the official Guix binary tarball.
+# No distro underneath. Package names in app configs are Guix packages,
+# e.g. icecat. Packages go into the profile /var/guix/profiles/apps and
+# their binaries are linked into /usr/local/bin.
+#
+# Needs on the host: tar with xz. Substitutes (prebuilt binaries) come from
+# ci.guix.gnu.org and bordeaux.guix.gnu.org; without them Guix builds from
+# source, which takes hours for big packages.
+#
+# Settings (set them in the app config, they are read when the base runs):
+#   GUIX_VERSION=1.5.0          tarball version (see https://ftp.gnu.org/gnu/guix/)
+#   GUIX_URL=...                full tarball URL, overrides GUIX_VERSION
+#   GUIX_BUILDERS=10            number of build users
+#   GUIX_DISABLE_CHROOT=yes     run guix-daemon with --disable-chroot (the
+#                               build sandbox is already inside a chroot)
+#   GUIX_PULL=yes               update_packages also runs "guix pull"
+: "${GUIX_VERSION:=1.5.0}"
+: "${GUIX_BUILDERS:=10}"
+: "${GUIX_DISABLE_CHROOT:=yes}"
+: "${GUIX_PULL:=yes}"
+: "${GUIX_SUBSTITUTE_KEYS:=ci.guix.gnu.org bordeaux.guix.gnu.org}"
+: "${BUSYBOX_URL:=https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox}"
+
+GUIX=/root/.config/guix/current/bin/guix
+GUIX_ENV="HOME=/root USER=root LOGNAME=root LANG=C.UTF-8 TERM=dumb
+PATH=/root/.config/guix/current/bin:/usr/bin
+SSL_CERT_DIR=/etc/ssl/certs SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+
+# CA certificates from the host: a dereferenced copy of /etc/ssl/certs, the
+# bundle, and one .pem per certificate (Guix reads a certificate directory)
+base_certs() {
+    mkdir -p "$ROOTFS/etc/ssl"
+    cp -rL /etc/ssl/certs "$ROOTFS/etc/ssl/" 2>/dev/null
+    mkdir -p "$ROOTFS/etc/ssl/certs"
+    if [ ! -s "$ROOTFS/etc/ssl/certs/ca-certificates.crt" ]; then
+        for ca in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \
+                  /etc/ca-certificates/extracted/tls-ca-bundle.pem; do
+            [ -s "$ca" ] || continue
+            cp "$ca" "$ROOTFS/etc/ssl/certs/ca-certificates.crt"
+            break
+        done
+    fi
+    [ -s "$ROOTFS/etc/ssl/certs/ca-certificates.crt" ] || {
+        echo "cr: no CA bundle on the host; Guix cannot fetch substitutes" >&2
+        return 1
+    }
+    awk -v d="$ROOTFS/etc/ssl/certs" '
+        /BEGIN CERTIFICATE/ { n++; f = sprintf("%s/cr-ca-%03d.pem", d, n) }
+        f { print > f }
+        /END CERTIFICATE/ { if (f) close(f); f = "" }' \
+        "$ROOTFS/etc/ssl/certs/ca-certificates.crt"
+}
+
+base_build() {
+    for d in usr/bin usr/lib usr/local/bin etc/guix dev proc sys tmp run mnt opt \
+             var/empty var/log root home/app; do
+        mkdir -p "$ROOTFS/$d" || return 1
+    done
+    ln -sfn usr/bin "$ROOTFS/bin"
+    ln -sfn usr/lib "$ROOTFS/lib"
+    chmod 1777 "$ROOTFS/tmp"
+
+    bb=$(fetch "$BUSYBOX_URL") || return 1
+    cp "$bb" "$ROOTFS/usr/bin/busybox" || return 1
+    chmod 755 "$ROOTFS/usr/bin/busybox"
+    for a in $("$ROOTFS/usr/bin/busybox" --list); do
+        [ -e "$ROOTFS/usr/bin/$a" ] || ln -s busybox "$ROOTFS/usr/bin/$a"
+    done
+
+    cat > "$ROOTFS/etc/passwd" <<EOS
+root:x:0:0:root:/root:/bin/sh
+nobody:x:65534:65534:nobody:/var/empty:/bin/false
+EOS
+    printf 'root:x:0:\nnogroup:x:65534:\n' > "$ROOTFS/etc/group"
+    printf '127.0.0.1 localhost\n::1 localhost\n' > "$ROOTFS/etc/hosts"
+    printf 'passwd: files\ngroup: files\nhosts: files dns\n' > "$ROOTFS/etc/nsswitch.conf"
+    printf 'domain 53/udp\ndomain 53/tcp\nhttp 80/tcp\nhttps 443/tcp\ngit 9418/tcp\n' \
+        > "$ROOTFS/etc/services"
+    printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\n' \
+        > "$ROOTFS/etc/protocols"
+    base_certs || return 1
+
+    url=${GUIX_URL:-https://ftp.gnu.org/gnu/guix/guix-binary-$GUIX_VERSION.x86_64-linux.tar.xz}
+    fetch_extract "$url" / || return 1
+    [ -d "$ROOTFS/gnu/store" ] && [ -d "$ROOTFS/var/guix" ] || {
+        echo "cr: $url did not contain /gnu/store and /var/guix" >&2
+        return 1
+    }
+    mkdir -p "$ROOTFS/root/.config/guix"
+    [ -e "$ROOTFS/root/.config/guix/current" ] ||
+        ln -sfn /var/guix/profiles/per-user/root/current-guix \
+            "$ROOTFS/root/.config/guix/current"
+}
+
+# run a command in the rootfs with a clean root environment
+guix_exec() {
+    chroot "$ROOTFS" /usr/bin/env -i $GUIX_ENV "$@"
+}
+
+guix_daemon_start() {
+    rm -f "$ROOTFS/var/guix/daemon-socket/socket"
+    dc=
+    [ "$GUIX_DISABLE_CHROOT" = yes ] && dc=--disable-chroot
+    chroot "$ROOTFS" /usr/bin/env -i $GUIX_ENV \
+        /root/.config/guix/current/bin/guix-daemon \
+        --build-users-group=guixbuild $dc \
+        > "$ROOTFS/var/log/guix-daemon.log" 2>&1 &
+    GUIX_DAEMON_PID=$!
+    n=0
+    while [ ! -S "$ROOTFS/var/guix/daemon-socket/socket" ]; do
+        if ! kill -0 "$GUIX_DAEMON_PID" 2>/dev/null || [ $n -ge 60 ]; then
+            echo "cr: guix-daemon did not start:" >&2
+            cat "$ROOTFS/var/log/guix-daemon.log" >&2
+            guix_daemon_stop
+            return 1
+        fi
+        n=$((n + 1))
+        sleep 1
+    done
+}
+
+guix_daemon_stop() {
+    [ -n "$GUIX_DAEMON_PID" ] || return 0
+    kill "$GUIX_DAEMON_PID" 2>/dev/null
+    wait "$GUIX_DAEMON_PID" 2>/dev/null
+    GUIX_DAEMON_PID=
+    rm -f "$ROOTFS/var/guix/daemon-socket/socket"
+}
+
+# guix_session CMD...: run CMD (a shell function) while guix-daemon is up
+guix_session() {
+    guix_daemon_start || return 1
+    "$@"
+    rc=$?
+    guix_daemon_stop
+    return $rc
+}
+
+# drop links of removed packages, then link the current binaries
+guix_link_bins() {
+    chroot "$ROOTFS" /bin/sh -c '
+        for l in /usr/local/bin/*; do
+            [ -L "$l" ] || continue
+            case $(readlink "$l") in /var/guix/profiles/apps/*) rm -f "$l";; esac
+        done
+        for f in /var/guix/profiles/apps/bin/*; do
+            [ -e "$f" ] && ln -sf "$f" "/usr/local/bin/${f##*/}"
+        done
+        exit 0'
+}
+
+guix_do_install() {
+    guix_exec "$GUIX" package -p /var/guix/profiles/apps -i "$@" || return 1
+    guix_link_bins
+}
+
+guix_do_update() {
+    if [ "$GUIX_PULL" = yes ]; then
+        guix_exec "$GUIX" pull || return 1
+    fi
+    guix_exec "$GUIX" package -p /var/guix/profiles/apps -u || return 1
+    guix_link_bins
+}
+
+guix_do_authorize() {
+    for k in $GUIX_SUBSTITUTE_KEYS; do
+        guix_exec /bin/sh -c \
+            "$GUIX archive --authorize < /root/.config/guix/current/share/guix/$k.pub" ||
+            return 1
+    done
+}
+
+pkg_install() { guix_session guix_do_install "$@"; }
+pkg_update()  { guix_session guix_do_update; }
+
+# the build users guix-daemon needs
+guix_users() {
+    grep -q '^guixbuild:' "$ROOTFS/etc/group" && return 0
+    members=
+    i=1
+    while [ "$i" -le "$GUIX_BUILDERS" ]; do
+        n=$(printf 'guixbuilder%02d' "$i")
+        echo "$n:x:$((30000 + i)):30000:Guix build user $i:/var/empty:/bin/false" \
+            >> "$ROOTFS/etc/passwd"
+        members="${members:+$members,}$n"
+        i=$((i + 1))
+    done
+    echo "guixbuild:x:30000:$members" >> "$ROOTFS/etc/group"
+}
+
+base_setup() {
+    add_guest_user
+    guix_users || return 1
+    # fonts and themes of the apps profile are found from the guest's home
+    mkdir -p "$ROOTFS/home/app/.local/share"
+    ln -sfn /var/guix/profiles/apps "$ROOTFS/home/app/.guix-profile"
+    ln -sfn /var/guix/profiles/apps/share/fonts "$ROOTFS/home/app/.local/share/fonts"
+    chown -h 1000:1000 "$ROOTFS/home/app/.guix-profile" \
+        "$ROOTFS/home/app/.local" "$ROOTFS/home/app/.local/share" \
+        "$ROOTFS/home/app/.local/share/fonts"
+    guix_session guix_do_authorize
+}
